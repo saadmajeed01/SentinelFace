@@ -46,7 +46,7 @@ STALE_SECONDS = 10.0        # stop recording this long after the last detection
 CYCLE_SECONDS = 5.0         # idle gap between samples (camera off, LED dark)
 SAMPLE_FRAMES = 8           # frames captured per idle sample
 MIN_SAMPLE_HITS = 2         # triggering frames inside one sample needed to start
-SEGMENT_SECONDS = 300.0     # split long recordings into 5-minute segments
+SEGMENT_SECONDS = 86400.0   # effectively never split (24h) - single file until owner returns
 CAM_FPS = 20                # camera video framerate
 SCR_FPS = 10                # screen video framerate
 SCREEN_SIZE = (1280, 720)   # recorded screen resolution (width, height)
@@ -91,8 +91,10 @@ def _init_detectors():
     FACE_DET = None
     FACE_REC = None
     if yunet and sface:
+        # Lower score threshold (0.6 -> 0.5) for better recall on partial/occluded faces
+        # Higher NMS threshold (0.3 -> 0.4) to keep more overlapping detections
         FACE_DET = cv2.FaceDetectorYN_create(str(yunet), "", (640, 480),
-                                             0.6, 0.3, 5000)
+                                             0.5, 0.4, 5000)
         FACE_REC = cv2.FaceRecognizerSF_create(str(sface), "")
     else:
         logging.warning("face models missing in %s - body detection only",
@@ -139,7 +141,14 @@ def open_camera(preferred):
                 if ok:
                     return cap, idx
             cap.release()
-    raise RuntimeError("No working camera found on indexes 0-3")
+    # Helpful error for frozen exe: Windows blocks desktop apps unless
+    # Settings > Privacy > Camera > "Let desktop apps access your camera" = On
+    raise RuntimeError(
+        "No working camera found on indexes 0-3.\n"
+        "If running LaptopGuard.exe: enable "
+        "Settings > Privacy & security > Camera > "
+        "\"Let desktop apps access your camera\" (toggle ON).\n"
+        "Also ensure Camera access for this device is ON.")
 
 
 def stamp_overlay(frame, rec_active, detected):
@@ -205,9 +214,8 @@ class Recorder:
         self._open_segment()
 
     def _maybe_rotate(self):
-        if time.time() - self.segment_start > SEGMENT_SECONDS:
-            self._close()
-            self._open_segment()          # rotate long recordings into a new file
+        # Disabled: single continuous file until owner returns (SEGMENT_SECONDS = 24h)
+        pass
 
     def write_cam(self, cam_frame):
         self._maybe_rotate()
@@ -256,9 +264,27 @@ def analyze(frame):
     triggers, owners = [], []
 
     if FACE_DET is not None:
-        FACE_DET.setInputSize((frame.shape[1], frame.shape[0]))
-        _score, faces = FACE_DET.detect(frame)
-        if faces is not None:
+        # Multi-scale detection: run at native resolution and 1.5x for better
+        # recall on small/distant faces and partial occlusions
+        h, w = frame.shape[:2]
+        all_faces = []
+        for scale in (1.0, 1.5):
+            sw, sh = int(w * scale), int(h * scale)
+            FACE_DET.setInputSize((sw, sh))
+            if scale != 1.0:
+                scaled = cv2.resize(frame, (sw, sh))
+                _score, faces = FACE_DET.detect(scaled)
+                if faces is not None:
+                    # Scale boxes back to original frame coordinates
+                    faces[:, :4] /= scale
+            else:
+                _score, faces = FACE_DET.detect(frame)
+            if faces is not None:
+                all_faces.append(faces)
+        if all_faces:
+            faces = np.vstack(all_faces)
+            # Simple NMS to merge overlapping detections from multi-scale
+            faces = _nms(faces, iou_thresh=0.4)
             for row in faces:
                 box = tuple(int(v) for v in row[:4])
                 if OWNER_EMB is not None:
@@ -284,6 +310,33 @@ def analyze(frame):
                 triggers.append((int(x * 2), int(y * 2), int(w * 2), int(h * 2)))
 
     return triggers, owners
+
+
+def _nms(boxes, iou_thresh=0.4):
+    """Non-maximum suppression on [x, y, w, h, score] boxes."""
+    if boxes is None or len(boxes) == 0:
+        return boxes
+    x1 = boxes[:, 0]
+    y1 = boxes[:, 1]
+    x2 = boxes[:, 0] + boxes[:, 2]
+    y2 = boxes[:, 1] + boxes[:, 3]
+    scores = boxes[:, -1]
+    areas = (x2 - x1) * (y2 - y1)
+    order = scores.argsort()[::-1]
+    keep = []
+    while order.size > 0:
+        i = order[0]
+        keep.append(i)
+        xx1 = np.maximum(x1[i], x1[order[1:]])
+        yy1 = np.maximum(y1[i], y1[order[1:]])
+        xx2 = np.minimum(x2[i], x2[order[1:]])
+        yy2 = np.minimum(y2[i], y2[order[1:]])
+        w = np.maximum(0.0, xx2 - xx1)
+        h = np.maximum(0.0, yy2 - yy1)
+        inter = w * h
+        iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-6)
+        order = order[1:][iou <= iou_thresh]
+    return boxes[keep]
 
 
 def grab_screen(sct, monitor):

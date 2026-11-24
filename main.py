@@ -227,7 +227,13 @@ def setup():
     if not ensure_models():
         print("[setup] models unavailable - cannot continue")
         return 1
-    guard._init_detectors()          # (re)load now that models exist
+    try:
+        guard._init_detectors()          # (re)load now that models exist
+    except RuntimeError as e:
+        print(f"[setup] camera error: {e}")
+        print("[setup] Fix: Settings > Privacy & security > Camera > "
+              "\"Let desktop apps access your camera\" = ON")
+        return 1
 
     people = choose_people()
     if people is None:
@@ -243,6 +249,9 @@ def setup():
         print("[setup] enrollment aborted - restarting previous monitor")
         start_monitor()
         return 1
+
+    # Re-initialize detectors with new owner.npz (new threshold/embeddings)
+    guard._init_detectors()
 
     create_shortcut()
     start_monitor()

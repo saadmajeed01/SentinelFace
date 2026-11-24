@@ -36,13 +36,15 @@ STEPS = [
     ("SMILE", "big natural smile, teeth visible"),
     ("SURPRISED", "raise eyebrows, open your mouth a little"),
     ("SERIOUS", "flat expression, slight frown"),
+    ("HAND ON CHIN", "rest hand on chin (partial occlusion)"),
+    ("HAND ON CHEEK", "rest hand on cheek (partial occlusion)"),
 ]
-SAMPLES_PER_STEP = 4        # samples to collect before auto-advancing
-MIN_STEP_SAMPLES = 1        # a step may finish with fewer on timeout
-STEP_TIMEOUT = 7.0          # seconds per step before moving on
-CAPTURE_INTERVAL = 0.4      # seconds between accepted captures
-MIN_PERSON_SAMPLES = 10     # below this, the person redoes their turn
-NEAR_DUPLICATE = 0.99       # skip samples almost identical to one kept
+SAMPLES_PER_STEP = 6        # more samples per pose for robustness
+MIN_STEP_SAMPLES = 2        # require at least 2 per step
+STEP_TIMEOUT = 8.0          # seconds per step before moving on
+CAPTURE_INTERVAL = 0.35     # seconds between accepted captures
+MIN_PERSON_SAMPLES = 20     # below this, the person redoes their turn
+NEAR_DUPLICATE = 0.98       # slightly more tolerant deduplication
 
 
 def _embed(frame, row):
@@ -154,7 +156,7 @@ def _collect_person(cap, person_no, total):
 
 
 def _save(feats, people):
-    """Persist embeddings with a per-person-calibrated threshold."""
+    """Persist embeddings with a per-person-calibrated threshold (lenient)."""
     emb = np.stack(feats)
     norms = np.linalg.norm(emb, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
@@ -170,7 +172,8 @@ def _save(feats, people):
         off = sims[~np.eye(len(g), dtype=bool)]
         group_mins.append(float(off.min()))
     base = min(group_mins) if group_mins else 1.0
-    threshold = float(np.clip(base - 0.04, 0.32, 0.50))
+    # More lenient: lower floor (0.25), smaller margin (0.03), lower ceiling (0.42)
+    threshold = float(np.clip(base - 0.03, 0.25, 0.42))
 
     np.savez(guard.OWNER_PATH,
              embeddings=emb.astype("float32"),
