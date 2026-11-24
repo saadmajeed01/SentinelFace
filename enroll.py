@@ -1,0 +1,261 @@
+"""
+Guided multi-person face enrollment for Laptop Guard.
+
+Walks each person through pose + expression checkpoints in front of the
+camera, collects face embeddings, and saves them to guard.OWNER_PATH so
+the monitor ignores every enrolled face.
+
+Dev usage:
+    python enroll.py                 # enroll 1 person
+    python enroll.py --people 2      # enroll 2 people back to back
+
+Keys during enrollment:
+    SPACE = skip current step / continue when prompted
+    Q     = abort everything (nothing is saved)
+"""
+
+import argparse
+import logging
+import sys
+import time
+
+import cv2
+import numpy as np
+
+import guard
+
+WINDOW = "Laptop Guard enrollment"
+STEPS = [
+    ("FACE FORWARD", "look straight into the camera"),
+    ("LOOK LEFT", "turn your head to the left"),
+    ("LOOK RIGHT", "turn your head to the right"),
+    ("LOOK UP", "tilt your head up"),
+    ("LOOK DOWN", "look down toward your keyboard"),
+    ("TILT LEFT", "tilt your left ear toward your shoulder"),
+    ("TILT RIGHT", "tilt your right ear toward your shoulder"),
+    ("SMILE", "big natural smile, teeth visible"),
+    ("SURPRISED", "raise eyebrows, open your mouth a little"),
+    ("SERIOUS", "flat expression, slight frown"),
+]
+SAMPLES_PER_STEP = 4        # samples to collect before auto-advancing
+MIN_STEP_SAMPLES = 1        # a step may finish with fewer on timeout
+STEP_TIMEOUT = 7.0          # seconds per step before moving on
+CAPTURE_INTERVAL = 0.4      # seconds between accepted captures
+MIN_PERSON_SAMPLES = 10     # below this, the person redoes their turn
+NEAR_DUPLICATE = 0.99       # skip samples almost identical to one kept
+
+
+def _embed(frame, row):
+    aligned = guard.FACE_REC.alignCrop(frame, row)
+    feat = np.asarray(guard.FACE_REC.feature(aligned), dtype="float32").ravel()
+    n = np.linalg.norm(feat)
+    return feat / n if n else feat
+
+
+def _draw(frame, lines):
+    """lines: list of (text, y, scale, color, thickness)."""
+    for text, y, scale, color, thick in lines:
+        cv2.putText(frame, text, (20, y), cv2.FONT_HERSHEY_SIMPLEX, scale,
+                    color, thick, cv2.LINE_AA)
+    return frame
+
+
+def _wait_ready(cap, person_no, total):
+    """Live preview + 'press SPACE' prompt. Returns False if the user aborts."""
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            time.sleep(0.1)
+            continue
+        frame = (frame.astype("float32") * 0.4).astype("uint8")
+        _draw(frame, [
+            (f"PERSON {person_no} OF {total}", 90, 1.1, (0, 255, 255), 3),
+            ("get ready to face the camera", 150, 0.7, (255, 255, 255), 2),
+            ("follow the on-screen pose instructions,", 210, 0.6, (200, 200, 200), 1),
+            ("hold each pose until the bar fills", 245, 0.6, (200, 200, 200), 1),
+            ("", 300, 0.6, (200, 200, 200), 1),
+            ("SPACE = start     Q = abort", 340, 0.75, (0, 255, 0), 2),
+        ])
+        cv2.imshow(WINDOW, frame)
+        key = cv2.waitKey(30) & 0xFF
+        if key == ord(" "):
+            return True
+        if key in (ord("q"), 27):
+            return False
+
+
+def _collect_person(cap, person_no, total):
+    """Run all pose/expression steps for one person. Returns feats or None (abort)."""
+    feats = []
+
+    for step_idx, (title, hint) in enumerate(STEPS):
+        step_count = 0
+        t0 = time.time()
+        last_capture = 0.0
+        advanced = False
+
+        while not advanced:
+            ok, frame = cap.read()
+            if not ok:
+                time.sleep(0.1)
+                continue
+            now = time.time()
+            elapsed = now - t0
+
+            # --- capture samples for this step ---
+            if (now - last_capture >= CAPTURE_INTERVAL
+                    and step_count < SAMPLES_PER_STEP):
+                guard.FACE_DET.setInputSize((frame.shape[1], frame.shape[0]))
+                _score, faces = guard.FACE_DET.detect(frame)
+                if faces is not None and len(faces):
+                    row = max(faces, key=lambda r: float(r[-1]))
+                    feat = _embed(frame, row)
+                    if not feats or max(float(feat @ f) for f in feats) < NEAR_DUPLICATE:
+                        feats.append(feat)
+                        step_count += 1
+                    last_capture = now
+                    x, y, w, h = [int(v) for v in row[:4]]
+                    cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
+
+            # --- advance conditions ---
+            if step_count >= SAMPLES_PER_STEP or elapsed > STEP_TIMEOUT:
+                advanced = True
+                guard.beep()
+
+            # --- overlay ---
+            bar_x, bar_y, bar_w, bar_h = 20, 150, 600, 26
+            frac = min(1.0, max(step_count / SAMPLES_PER_STEP,
+                                elapsed / STEP_TIMEOUT))
+            cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_w, bar_y + bar_h),
+                          (60, 60, 60), -1)
+            cv2.rectangle(frame, (bar_x, bar_y),
+                          (bar_x + int(bar_w * frac), bar_y + bar_h),
+                          (0, 200, 0), -1)
+            _draw(frame, [
+                (f"PERSON {person_no}/{total}    STEP {step_idx + 1}/{len(STEPS)}",
+                 50, 0.8, (0, 255, 255), 2),
+                (title, 120, 1.0, (255, 255, 255), 3),
+                (hint, 215, 0.65, (200, 200, 200), 2),
+                (f"step samples: {step_count}/{SAMPLES_PER_STEP}    "
+                 f"total: {len(feats)}    {max(0.0, STEP_TIMEOUT - elapsed):.0f}s",
+                 275, 0.6, (255, 255, 255), 2),
+                ("hold the pose... SPACE = skip step    Q = abort",
+                 330, 0.6, (150, 150, 150), 2),
+            ])
+            cv2.imshow(WINDOW, frame)
+
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord("q"), 27):
+                return None
+            if key == ord(" "):
+                advanced = True
+
+    return feats
+
+
+def _save(feats, people):
+    """Persist embeddings with a per-person-calibrated threshold."""
+    emb = np.stack(feats)
+    norms = np.linalg.norm(emb, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    unit = emb / norms
+    people = np.asarray(people, dtype=np.int16)
+
+    group_mins = []
+    for pid in np.unique(people):
+        g = unit[people == pid]
+        if len(g) < 2:
+            continue
+        sims = g @ g.T
+        off = sims[~np.eye(len(g), dtype=bool)]
+        group_mins.append(float(off.min()))
+    base = min(group_mins) if group_mins else 1.0
+    threshold = float(np.clip(base - 0.04, 0.32, 0.50))
+
+    np.savez(guard.OWNER_PATH,
+             embeddings=emb.astype("float32"),
+             threshold=np.float32(threshold),
+             people=people,
+             created=np.str_(time.strftime("%Y-%m-%dT%H:%M:%S")))
+    return {
+        "people": int(len(np.unique(people))),
+        "samples": len(feats),
+        "threshold": threshold,
+        "path": str(guard.OWNER_PATH),
+    }
+
+
+def run_wizard(num_people=1, camera_index=0):
+    """Enroll num_people faces. Returns a summary dict, or None if aborted."""
+    if guard.FACE_DET is None or guard.FACE_REC is None:
+        print("face models missing - run setup first")
+        logging.error("enrollment aborted: face models missing")
+        return None
+
+    cap, idx = guard.open_camera(camera_index)
+    print(f"camera {idx} open - enrollment starting for {num_people} face(s)")
+    all_feats, all_people = [], []
+    aborted = False
+
+    try:
+        for person in range(num_people):
+            while True:
+                if not _wait_ready(cap, person + 1, num_people):
+                    aborted = True
+                    break
+                feats = _collect_person(cap, person + 1, num_people)
+                if feats is None:
+                    aborted = True
+                    break
+                if len(feats) >= MIN_PERSON_SAMPLES:
+                    break
+                # too few samples - offer a retry
+                ok, frame = cap.read()
+                if ok:
+                    frame = (frame.astype("float32") * 0.4).astype("uint8")
+                    _draw(frame, [
+                        (f"only {len(feats)} samples (need {MIN_PERSON_SAMPLES})",
+                         150, 0.8, (0, 0, 255), 2),
+                        ("SPACE = try this person again", 230, 0.7,
+                         (0, 255, 0), 2),
+                        ("Q = abort everything", 280, 0.7, (150, 150, 150), 2),
+                    ])
+                    cv2.imshow(WINDOW, frame)
+                key = cv2.waitKey(0) & 0xFF
+                if key in (ord("q"), 27):
+                    aborted = True
+                    break
+            if aborted:
+                break
+            all_feats.extend(feats)
+            all_people.extend([person] * len(feats))
+            logging.info("person %d enrolled: %d samples", person + 1, len(feats))
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+
+    if aborted:
+        print("enrollment aborted - nothing saved")
+        logging.warning("enrollment aborted by user")
+        return None
+
+    summary = _save(all_feats, all_people)
+    print(f"saved {summary['samples']} samples for {summary['people']} face(s) "
+          f"-> {summary['path']} (threshold {summary['threshold']:.3f})")
+    logging.info("enrollment saved: %d faces, %d samples, threshold %.3f",
+                 summary["people"], summary["samples"], summary["threshold"])
+    return summary
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Enroll faces for Laptop Guard")
+    ap.add_argument("--people", type=int, default=1, choices=(1, 2, 3, 4),
+                    help="how many faces to enroll")
+    ap.add_argument("--camera", type=int, default=0)
+    args = ap.parse_args()
+    summary = run_wizard(args.people, args.camera)
+    return 0 if summary else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

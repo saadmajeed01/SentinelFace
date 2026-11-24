@@ -1,0 +1,20 @@
+# secrets / personal state - never commit
+models/
+*.onnx
+owner.npz
+guard.pid
+guard.log
+Recordings/
+*.avi
+
+# build artifacts
+dist/
+build/
+*.spec
+__pycache__/
+*.pyc
+.venv/
+
+# test assets
+stranger_face.jpg
+_mkshortcut.ps1

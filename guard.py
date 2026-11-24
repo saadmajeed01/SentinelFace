@@ -1,0 +1,453 @@
+"""
+Laptop Guard - duty-cycled, face-aware camera + screen recorder.
+
+IDLE: the camera is released (privacy LED off) and re-opened for a brief
+sample every CYCLE_SECONDS. A face matching any enrolled owner never
+triggers recording; an unknown face starts webcam + screen recording to
+timestamped AVI files until STALE_SECONDS pass without one.
+
+Shared by the monitor (guard.py --no-preview), the enrollment wizard
+(enroll.py) and the packaged setup (main.py / LaptopGuard.exe).
+
+All state lives in %LOCALAPPDATA%\\LaptopGuard, with a legacy fallback
+to ~/SecurityCam for models and owner.npz from older installs.
+"""
+
+import argparse
+import datetime as dt
+import logging
+import os
+import sys
+import time
+from pathlib import Path
+
+import cv2
+import mss
+import numpy as np
+
+APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "LaptopGuard"
+LEGACY_DIR = Path.home() / "SecurityCam"
+RECORD_DIR = APP_DIR / "Recordings"
+LOG_FILE = APP_DIR / "guard.log"
+PID_FILE = APP_DIR / "guard.pid"
+MODELS_DIR = APP_DIR / "models"
+OWNER_PATH = APP_DIR / "owner.npz"
+YUNET_NAME = "face_detection_yunet_2023mar.onnx"
+SFACE_NAME = "face_recognition_sface_2021dec.onnx"
+
+APP_DIR.mkdir(parents=True, exist_ok=True)
+logging.basicConfig(filename=LOG_FILE, level=logging.INFO,
+                    format="%(asctime)s [%(levelname)s] %(message)s")
+if sys.stdout is None:
+    # frozen windowed / pythonw runs have no console - log instead
+    print = lambda *a, **k: logging.info(*a)
+
+STALE_SECONDS = 10.0        # stop recording this long after the last detection
+CYCLE_SECONDS = 5.0         # idle gap between samples (camera off, LED dark)
+SAMPLE_FRAMES = 8           # frames captured per idle sample
+MIN_SAMPLE_HITS = 2         # triggering frames inside one sample needed to start
+SEGMENT_SECONDS = 300.0     # split long recordings into 5-minute segments
+CAM_FPS = 20                # camera video framerate
+SCR_FPS = 10                # screen video framerate
+SCREEN_SIZE = (1280, 720)   # recorded screen resolution (width, height)
+MAX_BAD_READS = 50          # give up on a camera that stops delivering frames
+
+
+def beep():
+    try:
+        import winsound
+        winsound.Beep(1000, 200)
+    except Exception:
+        pass
+
+
+def _find(name, *bases):
+    for base in bases:
+        p = base / name
+        if p.exists():
+            return p
+    return None
+
+
+def _init_detectors():
+    """Load detectors and enrolled owner faces.
+
+    Failures land in guard.log even when running hidden (no console).
+    """
+    global FACE_CASCADE, HOG, FACE_DET, FACE_REC, OWNER_EMB, OWNER_THRESHOLD
+
+    FACE_CASCADE = cv2.CascadeClassifier(
+        cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    if FACE_CASCADE.empty():
+        raise RuntimeError("Haar face cascade not found in OpenCV data")
+    HOG = cv2.HOGDescriptor()
+    HOG.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+
+    yunet = _find(YUNET_NAME, MODELS_DIR, LEGACY_DIR / "models")
+    sface = _find(SFACE_NAME, MODELS_DIR, LEGACY_DIR / "models")
+    FACE_DET = None
+    FACE_REC = None
+    if yunet and sface:
+        FACE_DET = cv2.FaceDetectorYN_create(str(yunet), "", (640, 480),
+                                             0.6, 0.3, 5000)
+        FACE_REC = cv2.FaceRecognizerSF_create(str(sface), "")
+    else:
+        logging.warning("face models missing in %s - body detection only",
+                        MODELS_DIR)
+
+    OWNER_EMB = None
+    OWNER_THRESHOLD = 0.0
+    owner_file = _find(OWNER_PATH.name, APP_DIR, LEGACY_DIR)
+    if owner_file and FACE_REC is not None:
+        data = np.load(owner_file)
+        emb = np.asarray(data["embeddings"], dtype="float32")
+        norms = np.linalg.norm(emb, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        OWNER_EMB = emb / norms
+        OWNER_THRESHOLD = float(data["threshold"])
+        logging.info("owner face loaded from %s (%d samples, threshold %.3f) - "
+                     "enrolled faces will not trigger recording",
+                     owner_file, len(OWNER_EMB), OWNER_THRESHOLD)
+    elif owner_file:
+        logging.error("owner.npz exists but face models are missing - "
+                      "cannot ignore enrolled faces")
+    else:
+        logging.info("no owner enrolled - any person triggers recording")
+
+
+try:
+    _init_detectors()
+except Exception:
+    logging.exception("failed to initialise detectors")
+    raise
+
+
+def open_camera(preferred):
+    """Try camera indexes until one actually delivers frames. Returns (cap, index)."""
+    order = [preferred] + [i for i in range(4) if i != preferred]
+    for idx in order:
+        for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY):
+            cap = cv2.VideoCapture(idx, backend)
+            if cap.isOpened():
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
+                ok, _ = cap.read()
+                if ok:
+                    return cap, idx
+            cap.release()
+    raise RuntimeError("No working camera found on indexes 0-3")
+
+
+def stamp_overlay(frame, rec_active, detected):
+    """Timestamp + REC badge, drawn in frame coordinates so it works for any size."""
+    h = frame.shape[0]
+    ts = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cv2.putText(frame, ts, (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                (255, 255, 255), 1, cv2.LINE_AA)
+    if rec_active:
+        cv2.circle(frame, (22, 24), 8, (0, 0, 255), -1)
+        cv2.putText(frame, "REC", (40, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
+                    (0, 0, 255), 2, cv2.LINE_AA)
+    if detected:
+        cv2.putText(frame, "PERSON", (frame.shape[1] - 135, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2, cv2.LINE_AA)
+    return frame
+
+
+def idle_placeholder():
+    """Preview image shown while the camera is released (LED off)."""
+    frame = np.zeros((480, 640, 3), np.uint8)
+    ts = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cv2.putText(frame, "Laptop Guard - camera off (idle)", (70, 225),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (180, 180, 180), 2, cv2.LINE_AA)
+    cv2.putText(frame, ts, (70, 265), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                (180, 180, 180), 1, cv2.LINE_AA)
+    return frame
+
+
+class Recorder:
+    """Writes timestamped camera + screen AVI pairs into session folders."""
+
+    def __init__(self, root):
+        self.root = root
+        self.session_dir = None
+        self.cam_writer = None
+        self.scr_writer = None
+        self.cam_size = None
+        self.started = 0.0
+        self.segment_start = 0.0
+
+    @property
+    def active(self):
+        return self.cam_writer is not None
+
+    def _open_segment(self):
+        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.session_dir.mkdir(parents=True, exist_ok=True)
+        fourcc = cv2.VideoWriter_fourcc(*"MJPG")
+        cam_path = self.session_dir / f"camera_{stamp}.avi"
+        scr_path = self.session_dir / f"screen_{stamp}.avi"
+        self.cam_writer = cv2.VideoWriter(str(cam_path), fourcc, CAM_FPS, self.cam_size)
+        self.scr_writer = cv2.VideoWriter(str(scr_path), fourcc, SCR_FPS, SCREEN_SIZE)
+        self.segment_start = time.time()
+        print(f"[guard] REC -> {cam_path}")
+        print(f"[guard] REC -> {scr_path}")
+
+    def start(self, cam_frame):
+        h, w = cam_frame.shape[:2]
+        self.cam_size = (w, h)
+        self.session_dir = self.root / dt.datetime.now().strftime("session_%Y%m%d_%H%M%S")
+        self.started = time.time()
+        self._open_segment()
+
+    def _maybe_rotate(self):
+        if time.time() - self.segment_start > SEGMENT_SECONDS:
+            self._close()
+            self._open_segment()          # rotate long recordings into a new file
+
+    def write_cam(self, cam_frame):
+        self._maybe_rotate()
+        if (cam_frame.shape[1], cam_frame.shape[0]) != self.cam_size:
+            cam_frame = cv2.resize(cam_frame, self.cam_size)
+        self.cam_writer.write(cam_frame)
+
+    def write_screen(self, screen_frame):
+        self._maybe_rotate()
+        self.scr_writer.write(screen_frame)
+
+    def _close(self):
+        for w in (self.cam_writer, self.scr_writer):
+            if w is not None:
+                w.release()
+        self.cam_writer = None
+        self.scr_writer = None
+
+    def stop(self):
+        if not self.active:
+            return
+        dur = time.time() - self.started
+        self._close()
+        print(f"[guard] STOP ({dur:.1f}s) -> {self.session_dir}")
+
+
+def owner_score(aligned_face):
+    """Cosine similarity of an aligned face against every enrolled sample."""
+    feat = np.asarray(FACE_REC.feature(aligned_face), dtype="float32").ravel()
+    n = np.linalg.norm(feat)
+    if n:
+        feat = feat / n
+    return float((OWNER_EMB @ feat).max())
+
+
+def analyze(frame):
+    """Return (trigger_boxes, owner_boxes).
+
+    Enrolled mode: only faces that do NOT match an enrolled owner
+    trigger recording; owner faces are returned separately (drawn cyan in
+    the preview) and never start or sustain a recording.
+
+    Not enrolled: any face, or - when no face is visible - any body,
+    triggers.
+    """
+    triggers, owners = [], []
+
+    if FACE_DET is not None:
+        FACE_DET.setInputSize((frame.shape[1], frame.shape[0]))
+        _score, faces = FACE_DET.detect(frame)
+        if faces is not None:
+            for row in faces:
+                box = tuple(int(v) for v in row[:4])
+                if OWNER_EMB is not None:
+                    aligned = FACE_REC.alignCrop(frame, row)
+                    if owner_score(aligned) >= OWNER_THRESHOLD:
+                        owners.append(box)
+                        continue
+                triggers.append(box)
+
+    if OWNER_EMB is None:
+        # not enrolled: fall back to Haar faces / HOG bodies when needed
+        if not triggers and FACE_DET is None:
+            small = cv2.resize(frame, None, fx=0.5, fy=0.5)
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            for (x, y, w, h) in FACE_CASCADE.detectMultiScale(
+                    gray, scaleFactor=1.2, minNeighbors=6, minSize=(40, 40)):
+                triggers.append((int(x * 2), int(y * 2), int(w * 2), int(h * 2)))
+        if not triggers:
+            small = cv2.resize(frame, None, fx=0.5, fy=0.5)
+            rects, _weights = HOG.detectMultiScale(small, winStride=(8, 8),
+                                                   scale=1.05, hitThreshold=0.5)
+            for (x, y, w, h) in rects:
+                triggers.append((int(x * 2), int(y * 2), int(w * 2), int(h * 2)))
+
+    return triggers, owners
+
+
+def grab_screen(sct, monitor):
+    img = np.asarray(sct.grab(monitor))
+    bgr = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    return cv2.resize(bgr, SCREEN_SIZE)
+
+
+def timed_out(args, t0):
+    return bool(args.duration) and (time.time() - t0) > args.duration
+
+
+def record_session(cap, first_frame, rec, sct, monitor, args, t0):
+    """Record webcam + screen until STALE_SECONDS pass with no triggering face.
+
+    Returns True if the user quit from the preview window (or --duration
+    expired); the caller releases the camera and handles final cleanup.
+    """
+    rec.start(first_frame)
+    if not args.no_beep:
+        beep()
+    last_seen = time.time()
+    last_cam_write = 0.0
+    last_scr_write = 0.0
+    bad_reads = 0
+
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            bad_reads += 1
+            if bad_reads > MAX_BAD_READS:
+                print("[guard] camera stopped delivering frames - resampling")
+                rec.stop()
+                return False
+            time.sleep(0.1)
+            continue
+        bad_reads = 0
+
+        now = time.time()
+        if timed_out(args, t0):
+            return True
+
+        triggers, owners = analyze(frame)
+        found = bool(triggers)
+        if found:
+            last_seen = now
+        if not found and now - last_seen > STALE_SECONDS:
+            rec.stop()
+            return False                     # stranger left -> back to idle
+
+        annotated = stamp_overlay(frame.copy(), True, found)
+        for (x, y, w, h) in triggers:
+            cv2.rectangle(annotated, (x, y), (x + w, y + h), (0, 255, 0), 2)
+        for (x, y, w, h) in owners:
+            cv2.rectangle(annotated, (x, y), (x + w, y + h), (255, 255, 0), 2)
+
+        if now - last_cam_write >= 1.0 / CAM_FPS:
+            rec.write_cam(annotated)
+            last_cam_write = now
+        if now - last_scr_write >= 1.0 / SCR_FPS:
+            try:
+                screen = grab_screen(sct, monitor)
+            except Exception:
+                screen = np.zeros((SCREEN_SIZE[1], SCREEN_SIZE[0], 3), np.uint8)
+            screen = stamp_overlay(screen, True, False)
+            rec.write_screen(screen)
+            last_scr_write = now
+
+        if not args.no_preview:
+            cv2.imshow("Laptop Guard (press q to quit)", annotated)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                return True
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Record webcam + screen when a stranger appears")
+    ap.add_argument("--camera", type=int, default=0, help="preferred camera index")
+    ap.add_argument("--no-preview", action="store_true", help="hide the live window")
+    ap.add_argument("--duration", type=float, default=0, help="auto-quit after N seconds")
+    ap.add_argument("--no-beep", action="store_true", help="silent on record start")
+    args = ap.parse_args(argv)
+
+    rec = Recorder(RECORD_DIR)
+    sct = mss.MSS()
+    monitor = sct.monitors[1]           # primary monitor
+    t0 = time.time()
+    cap = None
+    printed_cam = False
+
+    try:
+        PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+    except Exception:
+        pass
+
+    print("[guard] running (duty-cycle: camera samples every "
+          f"{CYCLE_SECONDS:.0f}s, LED off between samples)")
+    if OWNER_EMB is not None:
+        print("[guard] mode: enrolled faces excluded - only strangers trigger recording")
+    else:
+        print("[guard] mode: no owner enrolled - any person triggers recording "
+              "(run setup to enroll faces)")
+
+    try:
+        while True:
+            # ---- IDLE: camera released, LED dark, wait for next sample ----
+            wait_until = time.time() + CYCLE_SECONDS
+            while time.time() < wait_until:
+                if timed_out(args, t0):
+                    return
+                if not args.no_preview:
+                    cv2.imshow("Laptop Guard (press q to quit)", idle_placeholder())
+                    if cv2.waitKey(100) & 0xFF == ord("q"):
+                        return
+                else:
+                    time.sleep(0.2)
+
+            # ---- SAMPLE: camera on for a moment, look for a stranger ----
+            cap, idx = open_camera(args.camera)
+            if not printed_cam:
+                print(f"[guard] using camera {idx}")
+                printed_cam = True
+            hits = 0
+            frame = None
+            for _ in range(SAMPLE_FRAMES):
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                triggers, owners = analyze(frame)
+                if triggers:
+                    hits += 1
+                if not args.no_preview:
+                    shown = stamp_overlay(frame.copy(), False, bool(triggers))
+                    for (x, y, w, h) in triggers:
+                        cv2.rectangle(shown, (x, y), (x + w, y + h), (0, 255, 0), 2)
+                    for (x, y, w, h) in owners:
+                        cv2.rectangle(shown, (x, y), (x + w, y + h), (255, 255, 0), 2)
+                    cv2.imshow("Laptop Guard (press q to quit)", shown)
+                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                        return
+                if hits >= MIN_SAMPLE_HITS:
+                    break
+
+            if hits >= MIN_SAMPLE_HITS and frame is not None:
+                quit_requested = record_session(cap, frame, rec, sct, monitor, args, t0)
+                if quit_requested:
+                    return
+                print("[guard] stranger left - camera released (LED off), back to idle")
+
+            cap.release()
+            cap = None
+    except KeyboardInterrupt:
+        pass
+    finally:
+        rec.stop()
+        if cap is not None:
+            cap.release()
+        cv2.destroyAllWindows()
+        try:
+            PID_FILE.unlink()
+        except OSError:
+            pass
+        print("[guard] exited")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        logging.exception("fatal error")   # no console - keep it in guard.log
+        raise
