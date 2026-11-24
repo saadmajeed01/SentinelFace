@@ -76,10 +76,13 @@ def _init_detectors():
     """
     global FACE_CASCADE, HOG, FACE_DET, FACE_REC, OWNER_EMB, OWNER_THRESHOLD
 
+    # Haar cascade is only a fallback for runs without the YuNet model,
+    # so a missing file is a warning, not a fatal error.
     FACE_CASCADE = cv2.CascadeClassifier(
         cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
     if FACE_CASCADE.empty():
-        raise RuntimeError("Haar face cascade not found in OpenCV data")
+        logging.warning("Haar face cascade not available - relying on YuNet/HOG")
+        FACE_CASCADE = None
     HOG = cv2.HOGDescriptor()
     HOG.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
 
@@ -267,7 +270,7 @@ def analyze(frame):
 
     if OWNER_EMB is None:
         # not enrolled: fall back to Haar faces / HOG bodies when needed
-        if not triggers and FACE_DET is None:
+        if not triggers and FACE_DET is None and FACE_CASCADE is not None:
             small = cv2.resize(frame, None, fx=0.5, fy=0.5)
             gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
             for (x, y, w, h) in FACE_CASCADE.detectMultiScale(

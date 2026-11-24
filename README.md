@@ -66,8 +66,10 @@ camera** to be caught (they will be — they have to look at the screen).
 
 ```powershell
 pip install pyinstaller
-pyinstaller --onefile --noconsole --name LaptopGuard ^
-            --add-data "models;models" main.py
+$cv2data = python -c "import cv2, os; print(os.path.join(os.path.dirname(cv2.__file__), 'data'))"
+pyinstaller --onefile --noconsole --name LaptopGuard `
+            --add-data "models;models" `
+            --add-data "$cv2data;cv2/data" main.py
 ```
 
 Result: `dist\LaptopGuard.exe` (single file, bundles Python, OpenCV and
