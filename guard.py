@@ -559,11 +559,13 @@ def timed_out(args, t0):
     return bool(args.duration) and (time.time() - t0) > args.duration
 
 
-def record_session(cap, first_frame, rec, sct, monitor, args, t0):
+def record_session(cap, first_frame, rec, sct, monitor, args, t0,
+                   stop_check=None):
     """Record webcam + screen until STALE_SECONDS pass with no triggering face.
 
     Returns True if the user quit from the preview window (or --duration
     expired); the caller releases the camera and handles final cleanup.
+    ``stop_check`` (optional callable) lets a Windows service stop cleanly.
     """
     rec.start(first_frame)
     if not args.no_beep:
@@ -572,6 +574,9 @@ def record_session(cap, first_frame, rec, sct, monitor, args, t0):
     bad_reads = 0
 
     while True:
+        if stop_check and stop_check():
+            rec.stop()
+            return True
         ok, frame = cap.read()
         if not ok:
             bad_reads += 1
@@ -619,7 +624,12 @@ def record_session(cap, first_frame, rec, sct, monitor, args, t0):
                 return True
 
 
-def main(argv=None):
+def main(argv=None, stop_check=None):
+    """Run the duty-cycled monitor.
+
+    stop_check: optional callable returning True when asked to stop (used
+    by the Windows service to shut down cleanly).
+    """
     ap = argparse.ArgumentParser(description="Record webcam + screen when a stranger appears")
     ap.add_argument("--camera", type=int, default=0, help="preferred camera index")
     ap.add_argument("--no-preview", action="store_true", help="hide the live window")
@@ -652,7 +662,7 @@ def main(argv=None):
             # ---- IDLE: camera released, LED dark, wait for next sample ----
             wait_until = time.time() + CYCLE_SECONDS
             while time.time() < wait_until:
-                if timed_out(args, t0):
+                if timed_out(args, t0) or (stop_check and stop_check()):
                     return
                 if not args.no_preview:
                     cv2.imshow("SentinelFace (press q to quit)", idle_placeholder())
@@ -669,6 +679,8 @@ def main(argv=None):
             hits = 0
             frame = None
             for _ in range(SAMPLE_FRAMES):
+                if stop_check and stop_check():
+                    break
                 ok, frame = cap.read()
                 if not ok:
                     break
@@ -687,8 +699,13 @@ def main(argv=None):
                 if hits >= MIN_SAMPLE_HITS:
                     break
 
+            if stop_check and stop_check():
+                cap.release()
+                return
+
             if hits >= MIN_SAMPLE_HITS and frame is not None:
-                quit_requested = record_session(cap, frame, rec, sct, monitor, args, t0)
+                quit_requested = record_session(cap, frame, rec, sct, monitor,
+                                               args, t0, stop_check=stop_check)
                 if quit_requested:
                     return
                 print("[guard] stranger left - camera released (LED off), back to idle")

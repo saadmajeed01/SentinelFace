@@ -123,6 +123,41 @@ is real time. The microphone is captured in parallel and, at stop, ffmpeg
 audio track. If audio or ffmpeg is unavailable, the AVI (and a WAV) are kept
 instead.
 
+## Windows service (start / stop like any other service)
+
+The installer also places `SentinelFaceService.exe` in the install folder.
+It runs the same monitor engine with **no window and no console**, and can be
+controlled from `services.msc`, PowerShell, or the command line:
+
+```powershell
+# from an elevated Command Prompt / PowerShell
+$svc = "$env:LOCALAPPDATA\SentinelFace\SentinelFaceService\SentinelFaceService.exe"
+& $svc install                      # register (manual start)
+sc.exe config SentinelFaceMonitor start= auto    # optional: start at boot
+sc.exe start  SentinelFaceMonitor
+sc.exe stop   SentinelFaceMonitor
+sc.exe query  SentinelFaceMonitor
+& $svc remove                       # unregister
+```
+
+* **Administrator is required** only for `install`, `remove`, and
+  `sc.exe config/start/stop` — the service itself runs in the background
+  (LocalSystem) and writes recordings to `%LOCALAPPDATA%\SentinelFace`.
+* The service uses the privacy-LED duty cycle exactly like the GUI; it never
+  opens a window.
+* It is built as a small **folder** of files (PyInstaller "onedir"), not a
+  single exe — that keeps startup fast enough for the Service Control
+  Manager. The installer places it in `SentinelFaceService\`.
+* If the camera is not reachable under the default LocalSystem account,
+  re-register the service under your own account:
+  `& $svc remove` then
+  `& $svc install --username "DOMAIN\User" --password "…"` (admin required).
+* Activity is logged to `%LOCALAPPDATA%\SentinelFace\guard.log`, and Windows
+  Event Viewer → *Application* shows service start/stop and fatal errors.
+
+From source: `pip install -r requirements.txt` (includes `pywin32`), then
+`python service.py install`.
+
 ## Troubleshooting
 
 - **SmartScreen/Defender warning** — expected for unsigned PyInstaller
@@ -162,7 +197,7 @@ Everything lives in `%LOCALAPPDATA%\SentinelFace`:
 ## Development
 
 ```powershell
-python -m unittest discover -s tests -v   # run the test suite (20 tests)
+python -m unittest discover -s tests -v   # run the test suite (22 tests)
 powershell -ExecutionPolicy Bypass -File .\build.ps1   # rebuild dist\SentinelFace.exe
 "C:\Program Files\Inno Setup 7\ISCC.exe" installer\SentinelFace.iss  # build Setup.exe
 ```

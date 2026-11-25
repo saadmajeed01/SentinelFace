@@ -35,6 +35,7 @@ SetupIconFile=..\gui\icon.ico
 
 [Files]
 Source: "..\dist\SentinelFace.exe"; DestDir: "{app}"
+Source: "..\dist\SentinelFaceService\*"; DestDir: "{app}\SentinelFaceService"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "..\models\*.onnx"; DestDir: "{app}\models"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; DestName: "SentinelFace_README.txt"
 ; Haarcascades for the fallback detector (used when the frozen models are

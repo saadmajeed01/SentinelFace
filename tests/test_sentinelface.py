@@ -319,6 +319,22 @@ class MainWindowBehaviorTests(GuiSnippetTestCase):
         self.run_snippet(_ERROR_SNIPPET)
 
 
+class ServiceTests(unittest.TestCase):
+    def test_windows_service_is_defined(self):
+        try:
+            import service
+        except SystemExit:
+            self.skipTest("pywin32 not available on this host")
+        svc = service.SentinelFaceService
+        self.assertEqual(svc._svc_name_, "SentinelFaceMonitor")
+        self.assertTrue(hasattr(svc, "SvcDoRun"))
+        self.assertTrue(hasattr(svc, "SvcStop"))
+
+    def test_guard_main_supports_stop_check(self):
+        import guard
+        self.assertIn("stop_check", guard.main.__code__.co_varnames)
+
+
 class MainPyCompatTests(unittest.TestCase):
     def test_no_pyqt5_only_high_dpi_attribute(self):
         # PyQt5's AA_EnableHighDpiScaling was removed from PyQt6 (Dpi is

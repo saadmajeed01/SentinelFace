@@ -3,6 +3,7 @@ mss>=9.0.1
 numpy>=1.26
 sounddevice>=0.4.6      # microphone audio capture
 imageio-ffmpeg>=0.5     # bundled ffmpeg -> mux A/V into MP4
+pywin32>=306            # Windows service support (service.py); Windows only
 
 # only needed to build the .exe:
 # pyinstaller>=6.0

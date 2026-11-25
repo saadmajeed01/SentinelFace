@@ -83,7 +83,8 @@ class MonitorThread(QThread):
     def _loop(self):
         import mss
 
-        self.statusChanged.emit("monitoring")
+        # Do not claim "monitoring" until a camera has actually opened.
+        self.statusChanged.emit("starting")
         rec = guard.Recorder(config.RECORD_DIR)
         sct = mss.MSS()
         monitor = sct.monitors[1]
@@ -107,7 +108,7 @@ class MonitorThread(QThread):
                 # ---- SAMPLE: open camera briefly ----
                 try:
                     cap, idx = guard.open_camera(self._camera_index)
-                    if self._camera_error_reported:
+                    if self._camera_error_reported or not printed_cam:
                         self._camera_error_reported = False
                         self.statusChanged.emit("monitoring")
                 except RuntimeError as e:

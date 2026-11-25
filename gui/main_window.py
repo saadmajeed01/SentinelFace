@@ -140,8 +140,20 @@ class SentinelFaceApp(QMainWindow):
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(0, 0, 0, 16)
         side.setSpacing(4)
-        title = QLabel("  " + config.APP_NAME, objectName="appTitle")
-        side.addWidget(title)
+        brand = QWidget()
+        brandLay = QHBoxLayout(brand)
+        brandLay.setContentsMargins(18, 18, 12, 16)
+        brandLay.setSpacing(10)
+        icon_path = Path(__file__).resolve().parent / "icon.ico"
+        if icon_path.exists():
+            from PyQt6.QtGui import QPixmap
+            logo = QLabel()
+            logo.setPixmap(QPixmap(str(icon_path)).scaled(
+                36, 36, Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation))
+            brandLay.addWidget(logo)
+        brandLay.addWidget(QLabel(config.APP_NAME, objectName="appTitle"))
+        side.addWidget(brand)
         self.navButtons = {}
         for label, slot in (
             ("Dashboard", self._show_dashboard),
@@ -240,10 +252,29 @@ class SentinelFaceApp(QMainWindow):
         cl = QHBoxLayout(self.cards)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(18)
-        self.face_card_val = self._build_card(cl, "Faces Enrolled", "0")
-        self.record_card_val = self._build_card(cl, "Recordings", "0")
-        self.last_card_val = self._build_card(cl, "Last Recording", "—")
+        self.face_card_val = self._build_card(
+            cl, "Faces Enrolled", "0", "trusted people")
+        self.record_card_val = self._build_card(
+            cl, "Recordings", "0", "captured sessions")
+        self.last_card_val = self._build_card(
+            cl, "Last Recording", "—", "most recent session")
         lay.addWidget(self.cards)
+
+        # How it works
+        guide = QFrame(objectName="heroCard")
+        guide.setProperty("class", "card")
+        gl = QVBoxLayout(guide)
+        gl.setContentsMargins(20, 16, 20, 16)
+        gl.setSpacing(8)
+        gl.addWidget(QLabel("How it works", objectName="cardTitle"))
+        for step in (
+            "1   Enroll the people who may use your laptop.",
+            "2   The camera wakes briefly every 5 s (LED off between samples).",
+            "3   Unknown faces start a timestamped A/V recording automatically.",
+        ):
+            s = QLabel(step, objectName="cardSubtitle")
+            gl.addWidget(s)
+        lay.addWidget(guide)
 
         # Bottom status line
         self.statusLine = QLabel(
@@ -260,7 +291,7 @@ class SentinelFaceApp(QMainWindow):
         root.addWidget(content, 1)
         self._refresh_stats()
 
-    def _build_card(self, parent, title, value):
+    def _build_card(self, parent, title, value, subtitle=""):
         card = QFrame(objectName="card")
         card.setProperty("class", "card")
         card.setMinimumHeight(120)
@@ -271,6 +302,8 @@ class SentinelFaceApp(QMainWindow):
         val = QLabel(value, objectName="cardValue")
         val.setProperty("class", "cardValue")
         cl.addWidget(val)
+        if subtitle:
+            cl.addWidget(QLabel(subtitle, objectName="cardSubtitle"))
         cl.addStretch(1)
         parent.addWidget(card)
         return val
@@ -393,12 +426,16 @@ class SentinelFaceApp(QMainWindow):
         self.tray.setToolTip(f"{config.APP_NAME} — Monitor idle")
 
     def _on_status(self, status):
-        mapping = {"monitoring": "active", "idle": "inactive",
-                   "stopped": "inactive", "no-camera": "paused"}
+        mapping = {"monitoring": "active", "starting": "starting",
+                   "idle": "inactive", "stopped": "inactive",
+                   "no-camera": "paused"}
         mapped = mapping.get(status, "inactive")
         self._refresh_status_style(mapped)
         self.statusDot.setText(mapped)
-        if mapped == "active" and "camera" in self.statusBanner.text().lower():
+        if mapped == "starting":
+            self._set_banner("Checking camera… the monitor will start as soon as a camera is ready.")
+            self.statusLine.setText("Starting — verifying camera access")
+        elif mapped == "active":
             self._set_banner("Monitor active — watching for unknown faces.")
             self.statusLine.setText("Monitor active — camera samples every 5 s")
         elif mapped == "paused":
@@ -406,7 +443,7 @@ class SentinelFaceApp(QMainWindow):
 
     def _refresh_status_style(self, state):
         colors = {"active": "#16a34a", "inactive": "#ef4444",
-                  "paused": "#eab308"}
+                  "paused": "#eab308", "starting": "#3b82f6"}
         c = colors.get(state, "#6b7280")
         self.statusDot.setStyleSheet(
             f"background: {c}; color: #ffffff; border-radius: 10px; "
