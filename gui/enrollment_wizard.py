@@ -1,0 +1,405 @@
+"""
+SentinelFace enrollment wizard.
+
+Guides the user through enrolling one or more faces. Captures multiple
+angles/expressions per person, persists embeddings to owner.npz, and
+stores a thumbnail crop per enrolled person for the face manager.
+"""
+
+import time
+import cv2
+import numpy as np
+from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtGui import QImage, QPixmap
+from PyQt6.QtWidgets import (
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox,
+    QLineEdit, QProgressBar, QFrame, QMessageBox, QWidget,
+)
+
+import config
+import enroll
+import guard
+
+
+def frame_to_pixmap(frame: np.ndarray) -> QPixmap:
+    """Convert a BGR OpenCV frame to a QPixmap."""
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    h, w, ch = rgb.shape
+    bytes_per_line = ch * w
+    qimg = QImage(rgb.data, w, h, bytes_per_line, QImage.Format.Format_RGB888)
+    return QPixmap.fromImage(qimg)
+
+
+class EnrollmentWizard(QDialog):
+    """
+    Multi-person enrollment dialog.
+
+    Flow:
+      1. Choose how many faces to enroll (no hard cap).
+      2. For each person: optional name + guided pose/expression capture.
+      3. Save + recalibrate threshold.
+    """
+
+    # Guided poses (kept lean but covers angle + expression variance)
+    POSES = [
+        ("FACE FORWARD", "Look straight into the camera"),
+        ("LOOK LEFT", "Turn your head to the left"),
+        ("LOOK RIGHT", "Turn your head to the right"),
+        ("LOOK UP", "Tilt your head up"),
+        ("LOOK DOWN", "Look down toward your keyboard"),
+        ("SMILE", "Big natural smile, teeth visible"),
+        ("SURPRISED", "Raise eyebrows, open your mouth slightly"),
+        ("SERIOUS", "Flat expression, slight frown"),
+    ]
+    SAMPLES_PER_POSE = 6
+    CAPTURE_INTERVAL = 0.35  # seconds between accepted captures
+
+    def __init__(self, parent=None, merge_with=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Enroll Faces — {config.APP_NAME}")
+        self.setMinimumWidth(860)
+        self.setMinimumHeight(620)
+        self.merge_with = merge_with
+        self.all_feats = []
+        self.all_person_labels = []
+        self.person_names = []
+        self.current_person = 0
+        self.people_count = 1
+        self.camera_index = 0
+        self.cap = None
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._grab_frame)
+
+        self._last_frame = None
+        self._face_box = None
+
+        self._build_ui()
+        self._show_count_step()
+
+    # ---------------------------------------------------------------- ui
+    def _build_ui(self):
+        self.root = QVBoxLayout(self)
+        self.root.setContentsMargins(24, 24, 24, 24)
+        self.root.setSpacing(16)
+
+        self.stack = QVBoxLayout()
+        self.stack.setContentsMargins(0, 0, 0, 0)
+        self.stack.setSpacing(0)
+        self.root.addLayout(self.stack, 1)
+
+        self._content = QWidget()
+        self.stack.addWidget(self._content)
+        self._content.setLayout(QVBoxLayout())
+
+        self.btnBar = QHBoxLayout()
+        self.btnBar.setContentsMargins(0, 12, 0, 0)
+        self.btnBar.addStretch(1)
+        self.btnCancel = QPushButton("Cancel")
+        self.btnCancel.setProperty("class", "ghost")
+        self.btnCancel.clicked.connect(self.reject)
+        self.btnBack = QPushButton("Back")
+        self.btnBack.setProperty("class", "ghost")
+        self.btnBack.clicked.connect(self._prev_step)
+        self.btnNext = QPushButton("Next")
+        self.btnNext.setProperty("class", "primary")
+        self.btnNext.clicked.connect(self._next_step)
+        self.btnBar.addWidget(self.btnBack)
+        self.btnBar.addWidget(self.btnCancel)
+        self.btnBar.addWidget(self.btnNext)
+        self.root.addLayout(self.btnBar)
+
+    def _clear_content(self):
+        layout = self._content.layout()
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+    # ---------------------------------------------------------------- step 1: count
+    def _show_count_step(self):
+        self._clear_content()
+        lay = self._content.layout()
+
+        title = QLabel("How many faces would you like to enroll?")
+        title.setObjectName("dialogHeading")
+        subtitle = QLabel(
+            "Everyone enrolled is ignored by the monitor; anyone else "
+            "triggers recording. There is no fixed limit — enroll as many "
+            "people as you need. You can add or remove faces later."
+        )
+        subtitle.setObjectName("dialogHint")
+        subtitle.setWordWrap(True)
+
+        self.spinCount = QSpinBox()
+        self.spinCount.setRange(1, 50)
+        self.spinCount.setValue(self.people_count)
+        self.spinCount.setPrefix("Faces: ")
+        self.spinCount.setFixedWidth(160)
+
+        lay.addWidget(title)
+        lay.addSpacing(8)
+        lay.addWidget(subtitle)
+        lay.addSpacing(16)
+        lay.addWidget(self.spinCount)
+        lay.addStretch(1)
+
+        self.btnBack.setEnabled(False)
+        self.btnNext.setEnabled(True)
+        self.btnNext.setText("Next")
+
+    # ---------------------------------------------------------------- step 2: per-person
+    def _show_person_step(self):
+        self._clear_content()
+        lay = self._content.layout()
+
+        person = self.current_person + 1
+        title = QLabel(f"Person {person} of {self.people_count}")
+        title.setObjectName("dialogHeading")
+        subtitle = QLabel(
+            f"Position {self._person_label(person)} in front of the camera, "
+            "then follow the on-screen pose instructions."
+        )
+        subtitle.setObjectName("dialogHint")
+        subtitle.setWordWrap(True)
+
+        nameRow = QHBoxLayout()
+        nameLabel = QLabel("Name (optional):")
+        self.editName = QLineEdit()
+        self.editName.setPlaceholderText(f"Person {person}")
+        nameRow.addWidget(nameLabel)
+        nameRow.addWidget(self.editName, 1)
+
+        self.preview = QLabel()
+        self.preview.setObjectName("cameraPreview")
+        self.preview.setFixedSize(640, 480)
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setText("Camera starting…")
+        self.preview.setStyleSheet("color: #6b7280; font-size: 14px;")
+
+        self.lblQuality = QLabel("No face detected")
+        self.lblQuality.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lblQuality.setObjectName("stepHint")
+
+        self.lblStepTitle = QLabel("Get ready")
+        self.lblStepTitle.setObjectName("stepTitle")
+        self.lblStepHint = QLabel("Press Start when you're in position")
+        self.lblStepHint.setObjectName("stepHint")
+        self.lblStepHint.setWordWrap(True)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(True)
+
+        btnRow = QHBoxLayout()
+        self.btnStartCam = QPushButton("Start Camera")
+        self.btnStartCam.setProperty("class", "primary")
+        self.btnStartCam.clicked.connect(self._start_camera)
+        self.btnSkipPerson = QPushButton("Skip Person")
+        self.btnSkipPerson.setProperty("class", "ghost")
+        self.btnSkipPerson.clicked.connect(self._finish_person)
+        btnRow.addWidget(self.btnStartCam)
+        btnRow.addWidget(self.btnSkipPerson)
+        btnRow.addStretch(1)
+
+        lay.addWidget(title)
+        lay.addSpacing(4)
+        lay.addWidget(subtitle)
+        lay.addSpacing(10)
+        lay.addLayout(nameRow)
+        lay.addSpacing(10)
+        lay.addWidget(self.preview, alignment=Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self.lblQuality)
+        lay.addSpacing(10)
+        lay.addWidget(self.lblStepTitle)
+        lay.addWidget(self.lblStepHint)
+        lay.addWidget(self.progress)
+        lay.addSpacing(10)
+        lay.addLayout(btnRow)
+        lay.addStretch(1)
+
+        self.btnBack.setEnabled(self.current_person > 0)
+        self.btnNext.setEnabled(False)
+        self.btnNext.setText("Next Person")
+        self.btnNext.clicked.disconnect()
+        self.btnNext.clicked.connect(self._finish_person)
+
+        self.step_index = 0
+        self.pose_feats = []
+        self.last_capture = 0.0
+
+    def _person_label(self, n):
+        idx = n - 1
+        if idx < len(self.person_names) and self.person_names[idx]:
+            return self.person_names[idx]
+        return f"Person {n}"
+
+    # ---------------------------------------------------------------- camera
+    def _start_camera(self):
+        try:
+            self.cap, self.camera_index = guard.open_camera(self.camera_index)
+        except RuntimeError as e:
+            QMessageBox.critical(self, "Camera error", str(e))
+            return
+        self.timer.start(30)
+        self.btnStartCam.setEnabled(False)
+        self._advance_pose(0)
+
+    def _grab_frame(self):
+        if self.cap is None or not self.cap.isOpened():
+            return
+        ok, frame = self.cap.read()
+        if not ok:
+            return
+        self._last_frame = frame
+        self._update_preview_and_quality(frame)
+
+        if self.step_index < len(self.POSES):
+            now = time.time()
+            if now - self.last_capture >= self.CAPTURE_INTERVAL \
+                    and len(self.pose_feats) < self.SAMPLES_PER_POSE:
+                self._try_capture_pose(frame)
+
+    def _update_preview_and_quality(self, frame):
+        pix = frame_to_pixmap(frame)
+        self.preview.setPixmap(
+            pix.scaled(self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                       Qt.TransformationMode.SmoothTransformation)
+        )
+
+        try:
+            guard.FACE_DET.setInputSize((frame.shape[1], frame.shape[0]))
+            _score, faces = guard.FACE_DET.detect(frame)
+        except Exception:
+            faces = None
+        if faces is not None and len(faces):
+            row = max(faces, key=lambda r: float(r[-1]))
+            x, y, w, h = [int(v) for v in row[:4]]
+            conf = float(row[-1])
+            area = w * h
+            total = frame.shape[0] * frame.shape[1]
+            quality = min(1.0, (area / total) * 4.0) * conf
+            self._face_box = (x, y, w, h)
+            self.lblQuality.setText(
+                f"Face detected — quality {quality:.0%}  "
+                f"{'good' if quality > 0.5 else 'move closer / better lighting'}"
+            )
+            self.lblQuality.setStyleSheet(
+                f"color: {'#16a34a' if quality > 0.5 else '#eab308'};"
+            )
+        else:
+            self._face_box = None
+            self.lblQuality.setText("No face detected — center your face in the frame")
+            self.lblQuality.setStyleSheet("color: #ef4444;")
+
+    # ---------------------------------------------------------------- pose steps
+    def _advance_pose(self, index):
+        # bank completed pose samples
+        if self.pose_feats:
+            self.all_feats.extend(self.pose_feats)
+            self.all_person_labels.extend([self.current_person] * len(self.pose_feats))
+        self.pose_feats = []
+        self.step_index = index
+        self.last_capture = 0.0
+        if index >= len(self.POSES):
+            self._finish_person()
+            return
+        title, hint = self.POSES[index]
+        self.lblStepTitle.setText(title)
+        self.lblStepHint.setText(hint)
+        self.progress.setValue(0)
+
+    def _try_capture_pose(self, frame):
+        if self._face_box is None:
+            return
+        x, y, w, h = self._face_box
+        row = np.array([x, y, w, h, 1.0], dtype=np.float32)
+        try:
+            feat = enroll._embed(frame, row)
+        except Exception:
+            return
+        if not self.pose_feats or max(float(feat @ f) for f in self.pose_feats) < config.NEAR_DUPLICATE:
+            self.pose_feats.append(feat)
+            self.progress.setValue(int(len(self.pose_feats) / self.SAMPLES_PER_POSE * 100))
+        if len(self.pose_feats) >= self.SAMPLES_PER_POSE:
+            self._advance_pose(self.step_index + 1)
+
+    # ---------------------------------------------------------------- navigation
+    def _next_step(self):
+        self.people_count = self.spinCount.value()
+        self.current_person = 0
+        self.all_feats = []
+        self.all_person_labels = []
+        self.person_names = []
+        self._show_person_step()
+
+    def _prev_step(self):
+        if self.current_person == 0:
+            self.timer.stop()
+            if self.cap is not None:
+                self.cap.release()
+                self.cap = None
+            self._show_count_step()
+        else:
+            self.current_person -= 1
+            self._show_person_step()
+
+    def _finish_person(self):
+        self.timer.stop()
+        if self.cap is not None:
+            self.cap.release()
+            self.cap = None
+        # bank any remaining pose samples
+        if self.pose_feats:
+            self.all_feats.extend(self.pose_feats)
+            self.all_person_labels.extend([self.current_person] * len(self.pose_feats))
+            self.pose_feats = []
+        name = self.editName.text().strip() or f"Person {self.current_person + 1}"
+        self.person_names.append(name)
+        self._save_thumbnail(self.current_person, name)
+
+        self.current_person += 1
+        if self.current_person < self.people_count:
+            self._show_person_step()
+        else:
+            self._save_all()
+
+    def _save_thumbnail(self, person_idx, name):
+        if self._last_frame is None or self._face_box is None:
+            return
+        x, y, w, h = self._face_box
+        pad = 40
+        h_img, w_img = self._last_frame.shape[:2]
+        x0 = max(0, x - pad); y0 = max(0, y - pad)
+        x1 = min(w_img, x + w + pad); y1 = min(h_img, y + h + pad)
+        crop = self._last_frame[y0:y1, x0:x1]
+        if crop.size:
+            cv2.imwrite(str(config.FACES_DIR / f"person_{person_idx}.png"), crop)
+
+    def _save_all(self):
+        if not self.all_feats:
+            QMessageBox.warning(self, "No samples", "No face samples were captured.")
+            self.reject()
+            return
+        names_flat = []
+        for pid, name in enumerate(self.person_names):
+            count = sum(1 for p in self.all_person_labels if p == pid)
+            names_flat.extend([name] * count)
+        summary = enroll._write_owner(
+            np.stack(self.all_feats),
+            np.asarray(self.all_person_labels, dtype=np.int16),
+            names=np.asarray(names_flat, dtype=object),
+        )
+        QMessageBox.information(
+            self, "Enrollment complete",
+            f"{summary['people']} face(s) enrolled "
+            f"({summary['samples']} samples, threshold {summary['threshold']:.3f})."
+        )
+        self.accept()
+
+    def closeEvent(self, event):
+        self.timer.stop()
+        if self.cap is not None:
+            self.cap.release()
+        super().closeEvent(event)

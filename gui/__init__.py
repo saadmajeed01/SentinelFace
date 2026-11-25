@@ -1,0 +1,1 @@
+"""SentinelFace GUI package."""

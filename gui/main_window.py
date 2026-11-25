@@ -1,0 +1,334 @@
+"""
+SentinelFace main application.
+
+Entry point: python main.py   (shows the setup/entrypoint wizard)
+Also runs as a system service via: python main.py monitor  (hidden duty-cycled monitor)
+"""
+
+import ctypes
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+from PyQt6.QtCore import QCoreApplication, QTimer
+from PyQt6.QtGui import QAction, QIcon, QCloseEvent
+from PyQt6.QtWidgets import (
+    QApplication, QMainWindow, QSystemTrayIcon, QMessageBox,
+    qApp,
+)
+
+import config
+import guard
+import monitor_thread
+import enroll
+import face_manager
+import settings_dialog
+import enrollment_wizard
+
+
+class SentinelFaceApp(QMainWindow):
+    """Main GUI window for SentinelFace."""
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(f"{config.APP_NAME} — Security Monitor")
+        self.resize(1024, 720)
+        self._setup_system_tray()
+        self._setup_menus()
+        self._setup_ui()
+
+        # monitoring state
+        self._monitor_thread = None
+        self._recording_session = None
+
+    # ---------------------------------------------------------------- tray
+    def _setup_system_tray(self):
+        self.tray = QSystemTrayIcon(self)
+        tray_icon = QIcon.fromTheme("security-high") or QIcon()
+        self.tray.setIcon(QIcon(":icons/security.png")) if hasattr(self, '_icons_loaded') else None
+        # we use a simple default; set text
+        self.tray.setToolTip(f"{config.APP_NAME} — Monitor idle")
+        # menu
+        show_act = QAction("Show", self, triggered=self.show)
+        quit_act = QAction("Quit", self, triggered=self._quit_app)
+        self.tray.setContextMenu(QMenu([show_act, quit_act]))
+        self.tray.activated.connect(self._on_tray_activated)
+        self.tray.show()
+
+    def _setup_menus(self):
+        menubar = self.menuBar()
+        # File menu
+        file_menu = menubar.addMenu("File")
+        exit_act = QAction("Exit", self, triggered=self._quit_app)
+        file_menu.addAction(exit_act)
+
+        # Enrollment menu
+        enroll_menu = menubar.addMenu("Enrollment")
+        enroll_act = QAction("Enroll New Faces", self, triggered=self._enroll)
+        manage_act = QAction("Manage / Remove Faces", self, triggered=self._manage_faces)
+        retrain_act = QAction("Retrain All Faces", self, triggered=self._retrain)
+        enroll_menu.addAction(enroll_act)
+        enroll_menu.addAction(manage_act)
+        enroll_menu.addAction(retrain_act)
+
+        # Settings menu
+        settings_menu = menubar.addMenu("Settings")
+        settings_act = QAction("Settings", self, triggered=self._open_settings)
+        settings_menu.addAction(settings_act)
+
+        # Help menu
+        help_menu = menubar.addMenu("Help")
+        about_act = QAction("About", self, triggered=self._about)
+        help_menu.addAction(about_act)
+
+    def _setup_ui(self):
+        # Central stacked widget (simplified: just hold the status cards)
+        self.central = QWidget()
+        self.setCentralWidget(self.central)
+        lay = QVBoxLayout(self.central)
+        lay.setContentsMargins(24, 24, 24, 24)
+        lay.setSpacing(24)
+
+        # Header info
+        self.header = QFrame()
+        self.header.setObjectName("header")
+        hlay = QHBoxLayout(self.header)
+        self.titleLbl = QLabel(f"{config.APP_NAME} — Status")
+        self.titleLbl.setObjectName("pageTitle")
+        self.statusDot = QLabel("inactive")
+        self.statusDot.setObjectName("statusDot")
+        self.statusDot.setProperty("id", "inactive")
+        hlay.addWidget(self.titleLbl)
+        hlay.addStretch(1)
+        hlay.addWidget(self.statusDot)
+        lay.addWidget(self.header)
+
+        # Stats cards row
+        self.cards = QFrame()
+        self.cards.setObjectName("cards")
+        cl = QHBoxLayout(self.cards)
+        cl.setSpacing(20)
+        self._build_card(cl, "Faces Enrolled", "0", "#16a34a")
+        self._build_card(cl, "Recordings", "0", "#3b82f6")
+        self._build_card(cl, "Last Recording", "—", "#eab308")
+        lay.addWidget(self.cards)
+
+        # Bottom status line
+        self.statusLine = QLabel("System idle — camera released, LED off between samples")
+        self.statusLine.setObjectName("stepHint")
+        lay.addWidget(self.statusLine)
+
+    def _build_card(self, parent, title, value, accent):
+        card = QFrame()
+        card.setObjectName("card")
+        cl = QVBoxLayout(card)
+        cl.setSpacing(6)
+        cl.addWidget(QLabel(title, objectName="cardTitle"))
+        self.val = QLabel(value, objectName="cardValue")
+        self.val.setProperty("class", "cardValue")
+        # use a closure so each card captures its own ref
+        cl.addWidget(self.val)
+        cl.addStretch(1)
+        parent.addWidget(card)
+
+    # ---------------------------------------------------------------- actions
+    def _quit_app(self):
+        if self._monitor_thread and self._monitor_thread.isRunning():
+            self._monitor_thread.stop()
+        QCoreApplication.quit()
+
+    def _on_tray_activated(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            self.showNormal()
+            self.raise_()
+
+    def _enroll(self):
+        data = enroll.load_owner()
+        dlg = enrollment_wizard.EnrollmentWizard(self, merge_with=data)
+        if dlg.exec():
+            self._refresh_stats()
+
+    def _manage_faces(self):
+        dlg = face_manager.FaceManager(self)
+        dlg.exec()
+
+    def _retrain(self):
+        if QMessageBox.question(
+            self, "Retrain faces",
+            "This will replace all existing enrolled faces. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        # just re-enroll starting fresh — user will walk through wizard
+        self._enroll()
+
+    def _open_settings(self):
+        data = enroll.load_owner()
+        current_sens = 0.34
+        if data is not None:
+            current_sens = data["threshold"]
+        sdlg = settings_settings_dialog.SettingsDialog(
+            self,
+            sensitivity=current_sens,
+            audio_alerts=True,
+            visual_alerts=True,
+            cycle_seconds=config.CYCLE_SECONDS,
+            stale_seconds=config.STALE_SECONDS,
+            auto_start=config.SHORTCUT_NAME in ["SentinelFace.lnk"] if False else False,
+        )
+        if sdlg.exec():
+            vals = sdlg.values()
+            # apply new settings
+            config.STALE_SECONDS = vals["stale_seconds"]
+            config.CYCLE_SECONDS = vals["cycle_seconds"]
+            self._refresh_stats()
+
+    def _about(self):
+        QMessageBox.about(
+            self,
+            f"About {config.APP_NAME}",
+            f"{config.APP_NAME} v2.0\n\n"
+            "Face-aware security monitor for Windows laptops.\n"
+            "Enroll trusted faces; strangers trigger simultaneous audio+video "
+            "recording, muxed to real-time MP4.\n\n"
+            "Open-source. For authorized use only."
+        )
+
+    # ---------------------------------------------------------------- monitoring
+    def _start_monitor(self):
+        if self._monitor_thread and self._monitor_thread.isRunning():
+            return
+        data = enroll.load_owner()
+        duration = 0.0
+        self._monitor_thread = monitor_thread.MonitorThread()
+        self._monitor_thread.statusChanged.connect(self._on_status)
+        self._monitor_thread.detectionEvent.connect(self._on_detection)
+        self._monitor_thread.recordingStarted.connect(self._on_record_start)
+        self._monitor_thread.recordingStopped.connect(self._on_record_stop)
+        self._monitor_thread.errorOccurred.connect(self._on_error)
+        self._monitor_thread.start_monitoring(
+            camera_index=config.camera_index,
+            duration=duration,
+        )
+        self.statusDot.setProperty("id", "active")
+        self.statusDot.setStyleSheet(
+            "background: #16a34a; color: #ffffff; border-radius: 10px; padding: 2px 10px;"
+        )
+        self.statusLine.setText("Monitor active — camera samples every 5 s")
+        self._refresh_stats()
+        self.tray.setToolTip(f"{config.APP_NAME} — Monitoring active")
+
+    def _stop_monitor(self):
+        if self._monitor_thread and self._monitor_thread.isRunning():
+            self._monitor_thread.stop()
+        self.statusDot.setProperty("id", "inactive")
+        self.statusDot.setStyleSheet(
+            "background: #ef4444; color: #ffffff; border-radius: 10px; padding: 2px 10px;"
+        )
+        self.statusLine.setText("Monitor stopped — camera released, LED off")
+        self._refresh_stats()
+        self.tray.setToolTip(f"{config.APP_NAME} — Monitor idle")
+
+    def _on_status(self, status):
+        # map internal status to UI
+        mapping = {"monitoring": "active", "idle": "inactive", "stopped": "inactive"}
+        mapped = mapping.get(status, "inactive")
+        self.statusDot.setProperty("id", mapped)
+        # re-apply style
+        self.statusDot.styleSheetChanged.emit() if hasattr(
+            self.statusDot.styleSheetChanged.emit, '__call__') else None
+        # simple re-style:
+        self._refresh_status_style(mapped)
+
+    def _refresh_status_style(self, state):
+        colors = {
+            "active": "#16a34a",
+            "inactive": "#ef4444",
+            "paused": "#eab308",
+        }
+        c = colors.get(state, "#6b7280")
+        self.statusDot.setStyleSheet(
+            f"background: {c}; color: #ffffff; border-radius: 10px; padding: 2px 10px;"
+        )
+
+    def _on_detection(self, stranger_found, face_count):
+        """Called when a sample period detects strangers."""
+        if stranger_found:
+            # visual feedback on main window
+            self.statusLine.setText(
+                f"Stranger detected! ({face_count} face(s) unrecognized)"
+            )
+        else:
+            self.statusLine.setText(
+                "Stranger left — recording stopping"
+            )
+
+    def _on_record_start(self, session_dir):
+        self.recording_session = session_dir
+        self._refresh_stats()
+        # update tray
+        self.tray.setToolTip(
+            f"{config.APP_NAME} — Recording ({session_dir.name})"
+        )
+
+    def _on_record_stop(self, session_dir, duration):
+        self.recording_session = None
+        self._refresh_stats()
+        self.statusLine.setText(
+            f"Recording stopped ({duration:.1f}s) — saved to {session_dir}"
+        )
+        self.tray.setToolTip(f"{config.APP_NAME} — Monitor idle")
+
+    def _on_error(self, msg):
+        QMessageBox.critical(self, "SentinelFace error", msg)
+        self.tray.setToolTip(f"{config.APP_NAME} — Error")
+
+    def _refresh_stats(self):
+        data = enroll.load_owner()
+        if data is not None:
+            unique = int(len(np.unique(data["people"])))
+            self.val.setText(str(unique))
+        # TODO: count recordings in RECORD_DIR
+
+    # ---------------------------------------------------------------- legacy: run as monitor
+    @staticmethod
+    def run_monitor():
+        """Run the hidden monitor loop (no GUI)."""
+        app = QApplication.instance()
+        if app is None:
+            # use system pythonw; this function delegates to guard.main(["--no-preview"])
+            from PyQt6.QtWidgets import QApplication
+            app = QApplication([])
+        # create a minimal invisible window just for the app instance
+        win = QMainWindow()
+        win.setVisible(False)
+        # Immediately run guard.main
+        guard.main(["--no-preview"])
+        win.close()
+        app.quit()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName(config.APP_NAME)
+    app.setOrganizationName(config.ORGANIZATION)
+
+    # If command-line arg "monitor" is passed, go straight to hidden monitoring
+    if len(sys.argv) > 1 and sys.argv[1].lower() == "monitor":
+        QApplication.instance().run_monitor()
+        return
+
+    window = SentinelFaceApp()
+    window.show()
+    # initially idle
+    window._refresh_status_style("inactive")
+    window.statusLine.setText(
+        "System idle — camera released, LED off between samples"
+    )
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

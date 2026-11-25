@@ -1,0 +1,119 @@
+"""
+SentinelFace settings dialog.
+
+Detection sensitivity, audio/visual alerts, and auto-start configuration.
+"""
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QSlider, QCheckBox, QGroupBox, QFormLayout, QSpinBox,
+)
+
+import config
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, parent=None, sensitivity=0.34, audio_alerts=True,
+                 visual_alerts=True, cycle_seconds=5.0, stale_seconds=10.0,
+                 auto_start=False):
+        super().__init__(parent)
+        self.setWindowTitle(f"Settings — {config.APP_NAME}")
+        self.setMinimumWidth(560)
+        self._sensitivity = sensitivity
+        self._audio_alerts = audio_alerts
+        self._visual_alerts = visual_alerts
+        self._cycle_seconds = cycle_seconds
+        self._stale_seconds = stale_seconds
+        self._auto_start = auto_start
+        self._build_ui()
+
+    def _build_ui(self):
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 20, 20, 20)
+        lay.setSpacing(16)
+
+        # Detection sensitivity
+        sensBox = QGroupBox("Detection Sensitivity")
+        sensBox.setTitle("Detection Sensitivity")
+        sensLay = QVBoxLayout(sensBox)
+        self.sensSlider = QSlider(Qt.Orientation.Horizontal)
+        self.sensSlider.setRange(1, 100)
+        # map sensitivity threshold (0.25-0.45) to slider (high sensitivity = low threshold)
+        self.sensSlider.setValue(int((0.45 - self._sensitivity) / 0.20 * 100))
+        self.lblSens = QLabel("Medium (balanced)")
+        self.sensSlider.valueChanged.connect(self._on_sens)
+        sensLay.addWidget(self.lblSens)
+        sensLay.addWidget(self.sensSlider)
+        lay.addWidget(sensBox)
+
+        # Alerts
+        alertBox = QGroupBox("Alerts")
+        alertLay = QVBoxLayout(alertBox)
+        self.chkAudio = QCheckBox("Play audio alert (beep) when recording starts")
+        self.chkAudio.setChecked(self._audio_alerts)
+        self.chkVisual = QCheckBox("Show REC badge & timestamp overlay while recording")
+        self.chkVisual.setChecked(self._visual_alerts)
+        alertLay.addWidget(self.chkAudio)
+        alertLay.addWidget(self.chkVisual)
+        lay.addWidget(alertBox)
+
+        # Timing
+        timeBox = QGroupBox("Timing")
+        timeLay = QFormLayout(timeBox)
+        self.spnCycle = QSpinBox()
+        self.spnCycle.setRange(1, 60)
+        self.spnCycle.setSuffix(" s")
+        self.spnCycle.setValue(int(self._cycle_seconds))
+        self.spnCycle.setToolTip("Idle gap between camera samples (privacy LED off between samples)")
+        self.spnStale = QSpinBox()
+        self.spnStale.setRange(3, 120)
+        self.spnStale.setSuffix(" s")
+        self.spnStale.setValue(int(self._stale_seconds))
+        self.spnStale.setToolTip("Stop recording this long after the last unrecognized face disappears")
+        timeLay.addRow("Camera sample interval", self.spnCycle)
+        timeLay.addRow("Auto-stop after stranger leaves", self.spnStale)
+        lay.addWidget(timeBox)
+
+        # Auto-start
+        startBox = QGroupBox("Startup")
+        startLay = QVBoxLayout(startBox)
+        self.chkAutoStart = QCheckBox("Start monitoring automatically at login")
+        self.chkAutoStart.setChecked(self._auto_start)
+        startLay.addWidget(self.chkAutoStart)
+        lay.addWidget(startBox)
+
+        lay.addStretch(1)
+
+        btnRow = QHBoxLayout()
+        btnRow.addStretch(1)
+        btnCancel = QPushButton("Cancel")
+        btnCancel.setProperty("class", "ghost")
+        btnCancel.clicked.connect(self.reject)
+        btnOk = QPushButton("Save")
+        btnOk.setProperty("class", "primary")
+        btnOk.clicked.connect(self.accept)
+        btnRow.addWidget(btnCancel)
+        btnRow.addWidget(btnOk)
+        lay.addLayout(btnRow)
+
+    def _on_sens(self, value):
+        # slider 0..100 -> threshold 0.45 down to 0.25
+        thr = 0.45 - (value / 100.0) * 0.20
+        self._sensitivity = round(thr, 3)
+        if self._sensitivity >= 0.42:
+            self.lblSens.setText("Low (strict)")
+        elif self._sensitivity >= 0.30:
+            self.lblSens.setText("Medium (balanced)")
+        else:
+            self.lblSens.setText("High (sensitive)")
+
+    def values(self):
+        return {
+            "sensitivity": self._sensitivity,
+            "audio_alerts": self.chkAudio.isChecked(),
+            "visual_alerts": self.chkVisual.isChecked(),
+            "cycle_seconds": float(self.spnCycle.value()),
+            "stale_seconds": float(self.spnStale.value()),
+            "auto_start": self.chkAutoStart.isChecked(),
+        }
