@@ -11,7 +11,9 @@ Recordings/
 dist/
 build/
 Output/
+# generated PyInstaller specs (except the tracked GUI spec)
 *.spec
+!SentinelFace.spec
 __pycache__/
 *.pyc
 .venv/

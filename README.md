@@ -28,6 +28,12 @@ records **video + audio together** in real time:
 
 ## Installation
 
+> **Direct installer download:** https://github.com/saadmajeed01/SentinelFace/releases/download/SentinelFace-2.0/SentinelFace_Setup.exe
+>
+> The `.exe` is a **GitHub Release asset**, not a file stored in this
+> repository. URLs containing `/blob/…SentinelFace_Setup.exe` will 404 —
+> always use the `/releases/download/…` link above or the Releases page.
+
 ### Option 1 — Installer (recommended)
 
 The easiest path:

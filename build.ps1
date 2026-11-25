@@ -23,6 +23,12 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 python -m pip install pyinstaller
 
+# Fresh clones have no models/ (gitignored). Download them before bundling.
+if (-not (Test-Path ".\models")) {
+    Write-Host "[build] downloading face models (~38 MB) into models\ ..."
+    python -c "import pathlib, guard; guard.MODELS_DIR = pathlib.Path('models'); guard.MODELS_DIR.mkdir(exist_ok=True); guard.ensure_models()"
+}
+
 # OpenCV's haarcascades live in cv2/data - bundle them for the fallback detector
 $cv2data = python -c "import cv2, os; print(os.path.join(os.path.dirname(cv2.__file__), 'data'))"
 
