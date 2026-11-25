@@ -10,8 +10,8 @@
 ;
 ; Output: Output\SentinelFace_Setup.exe  (the user-facing installer file)
 ;
-; Requirements: Windows 8.1+ (recommended 10+), ~50 MB free disk, admin not
-; required for per-user installs. Internet not required (models are bundled).
+; Requirements: Windows 10/11 x64, ~600 MB free disk, admin not required for
+; per-user installs. Internet not required (models are bundled).
 
 [Setup]
 ; Stable AppId so uninstall data is preserved across reinstalls

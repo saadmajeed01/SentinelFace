@@ -71,12 +71,6 @@ SENSITIVITY_PRESETS = {
     "High (sensitive)": 0.25,
 }
 
-# Camera consent helper (Microsoft Store Python has package-identity consent)
-SYSTEM_PYTHONW = Path(
-    "C:\\Users\\Saad\\AppData\\Local\\Microsoft\\WindowsApps\\"
-    "PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0\\pythonw.exe"
-)
-
 FROZEN = __import__("sys").getfrozen() if hasattr(__import__("sys"), "getfrozen") else bool(
     getattr(__import__("sys"), "frozen", False)
 )

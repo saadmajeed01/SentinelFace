@@ -34,11 +34,11 @@ The easiest path:
 
 1. Download the installer from the
    [SentinelFace-2.0 release page](https://github.com/saadmajeed01/SentinelFace/releases/tag/SentinelFace-2.0)
-   (`SentinelFace_Setup.exe`, ~202 MB, unsigned — see [Troubleshooting](#troubleshooting)).
+   (`SentinelFace_Setup.exe`, ~292 MB, unsigned — see [Troubleshooting](#troubleshooting)).
 2. Run `SentinelFace_Setup.exe`.
 
    * **No admin needed** for the per-user default (`%LOCALAPPDATA%\SentinelFace`).
-   * **Requirements:** Windows 10/11 (x64), ~50 MB free disk space, and an
+   * **Requirements:** Windows 10/11 (x64), ~600 MB free disk space, and an
      internet connection for the initial model download — *not* required for
      the installer itself.
    * During the first run, the models (~38 MB) are downloaded automatically
@@ -125,7 +125,8 @@ instead.
 
 ## Windows service (start / stop like any other service)
 
-The installer also places `SentinelFaceService.exe` in the install folder.
+The installer also places a `SentinelFaceService\` folder (containing
+`SentinelFaceService.exe` and its runtime files) in the install folder.
 It runs the same monitor engine with **no window and no console**, and can be
 controlled from `services.msc`, PowerShell, or the command line:
 
@@ -236,7 +237,7 @@ Then:
 
 ```powershell
 & "C:\Program Files\Inno Setup 7\ISCC.exe" installer\SentinelFace.iss
-# -> installer\Output\SentinelFace_Setup.exe (~202 MB)
+# -> installer\Output\SentinelFace_Setup.exe (~292 MB, includes the service)
 ```
 
 The script installs `dist\SentinelFace.exe`, `models\*.onnx` and

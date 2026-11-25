@@ -28,7 +28,6 @@ import guard
 def run_gui():
     """Show the main SentinelFace GUI window."""
     from PyQt6.QtWidgets import QApplication
-    from PyQt6.QtCore import Qt
 
     app = QApplication.instance()
     if app is None:
@@ -48,7 +47,6 @@ def run_gui():
 def run_monitor():
     """Run the hidden duty-cycled monitor (no GUI)."""
     from PyQt6.QtWidgets import QApplication
-    from PyQt6.QtCore import QCoreApplication, Qt
 
     app = QApplication.instance()
     if app is None:
@@ -59,7 +57,7 @@ def run_monitor():
     win._start_monitor()
     # hide the main window; the monitor thread runs in the background
     win.hide()
-    win.tray.setToolTip(f"{config.APP_NAME} — Monitoring active (hidden)")
+    win.tray.setToolTip(f"{config.APP_NAME} — Monitor starting (hidden)")
     return app.exec()
 
 
