@@ -335,6 +335,27 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("stop_check", guard.main.__code__.co_varnames)
 
 
+_NO_MENU_SNIPPET = r'''
+import os, sys
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from PyQt6.QtWidgets import QApplication, QMenuBar
+app = QApplication.instance() or QApplication([])
+from gui.main_window import SentinelFaceApp
+w = SentinelFaceApp()
+assert w.findChild(QMenuBar) is None, "duplicate menu bar still present"
+assert w.actStartMonitor.text() == "Start Monitor"
+assert not w.actStopMonitor.isEnabled()
+w.close()
+print("SNIPPET_OK", flush=True)
+'''
+
+
+class UiCleanupTests(GuiSnippetTestCase):
+    def test_no_duplicate_menu_bar(self):
+        self.run_snippet(_NO_MENU_SNIPPET)
+
+
 class MainPyCompatTests(unittest.TestCase):
     def test_no_pyqt5_only_high_dpi_attribute(self):
         # PyQt5's AA_EnableHighDpiScaling was removed from PyQt6 (Dpi is

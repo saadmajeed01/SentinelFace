@@ -27,6 +27,15 @@ except ImportError as exc:  # helpful message on non-Windows / missing pywin32
         "SentinelFace service requires Windows and pywin32 "
         "(pip install pywin32): " + str(exc))
 
+if not getattr(sys, "frozen", False):
+    # Some pywin32 builds make GetServiceClassString import win32timezone,
+    # which is absent in other builds. Supply a simple equivalent so
+    # `python service.py install|remove` works on both. Frozen builds use
+    # pywin32's own path resolution and are left untouched.
+    def _source_service_class_string(cls, argv=None):
+        return "service." + cls.__name__
+    win32serviceutil.GetServiceClassString = _source_service_class_string
+
 import config  # noqa: F401  (creates the app data directories)
 import guard
 

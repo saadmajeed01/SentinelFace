@@ -243,8 +243,19 @@ class EnrollmentWizard(QDialog):
         try:
             self.cap, self.camera_index = guard.open_camera(self.camera_index)
         except RuntimeError as e:
-            QMessageBox.critical(self, "Camera error", str(e))
+            # Inline guidance instead of a modal error dialog.
+            self.preview.setText("Camera unavailable")
+            self.preview.setStyleSheet(
+                "color: #ef4444; font-size: 14px; font-weight: 600;")
+            self.lblQuality.setText(str(e))
+            self.lblQuality.setStyleSheet("color: #ef4444;")
+            self.lblStepHint.setText(
+                "Enable Settings → Privacy & security → Camera → "
+                "'Let desktop apps access your camera', close other apps "
+                "using the camera, then press Start Camera again.")
+            self.btnStartCam.setEnabled(True)
             return
+        self.preview.setStyleSheet("")
         self.timer.start(30)
         self.btnStartCam.setEnabled(False)
         self._advance_pose(0)

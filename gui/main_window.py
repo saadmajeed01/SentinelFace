@@ -65,7 +65,7 @@ class SentinelFaceApp(QMainWindow):
         self.setMinimumSize(940, 640)
         self._apply_theme()
         self._setup_system_tray()
-        self._setup_menus()
+        self._setup_actions()
         self._setup_ui()
 
         # monitoring state
@@ -100,32 +100,17 @@ class SentinelFaceApp(QMainWindow):
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
 
-    def _setup_menus(self):
-        menubar = self.menuBar()
-        file_menu = menubar.addMenu("File")
-        file_menu.addAction(QAction("Exit", self, triggered=self._quit_app))
-
-        enroll_menu = menubar.addMenu("Enrollment")
-        enroll_menu.addAction(QAction("Enroll New Faces", self, triggered=self._enroll))
-        enroll_menu.addAction(QAction("Manage / Remove Faces", self,
-                                       triggered=self._manage_faces))
-        enroll_menu.addAction(QAction("Retrain All Faces", self,
-                                       triggered=self._retrain))
-
-        monitor_menu = menubar.addMenu("Monitor")
+    def _setup_actions(self):
+        """Actions live on the sidebar/buttons only — no duplicate menu bar."""
+        from PyQt6.QtGui import QKeySequence
         self.actStartMonitor = QAction("Start Monitor", self,
                                        triggered=self._start_monitor)
+        self.actStartMonitor.setShortcut(QKeySequence("Ctrl+S"))
         self.actStopMonitor = QAction("Stop Monitor", self,
                                       triggered=self._stop_monitor)
-        monitor_menu.addAction(self.actStartMonitor)
-        monitor_menu.addAction(self.actStopMonitor)
-
-        settings_menu = menubar.addMenu("Settings")
-        settings_menu.addAction(QAction("Settings", self,
-                                        triggered=self._open_settings))
-
-        help_menu = menubar.addMenu("Help")
-        help_menu.addAction(QAction("About", self, triggered=self._about))
+        self.actStopMonitor.setShortcut(QKeySequence("Ctrl+Q"))
+        self.addAction(self.actStartMonitor)
+        self.addAction(self.actStopMonitor)
 
     # ---------------------------------------------------------------- ui
     def _setup_ui(self):
@@ -229,17 +214,12 @@ class SentinelFaceApp(QMainWindow):
         self.btnStop.setProperty("class", "ghost")
         self.btnStop.setObjectName("actionGhost")
         self.btnStop.clicked.connect(self._stop_monitor)
-        self.btnEnroll = QToolButton()
-        self.btnEnroll.setText("+  Enroll Faces")
-        self.btnEnroll.setProperty("class", "ghost")
-        self.btnEnroll.setObjectName("actionGhost")
-        self.btnEnroll.clicked.connect(self._enroll)
-        self.btnManage = QToolButton()
-        self.btnManage.setText("Manage Faces")
-        self.btnManage.setProperty("class", "ghost")
-        self.btnManage.setObjectName("actionGhost")
-        self.btnManage.clicked.connect(self._manage_faces)
-        for b in (self.btnStart, self.btnStop, self.btnEnroll, self.btnManage):
+        self.btnOpen = QToolButton()
+        self.btnOpen.setText("Open Recordings")
+        self.btnOpen.setProperty("class", "ghost")
+        self.btnOpen.setObjectName("actionGhost")
+        self.btnOpen.clicked.connect(self._open_recordings)
+        for b in (self.btnStart, self.btnStop, self.btnOpen):
             b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
             b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             btnrow.addWidget(b)
@@ -310,6 +290,16 @@ class SentinelFaceApp(QMainWindow):
 
     def _show_dashboard(self):
         self.titleLbl.setText("Dashboard")
+
+    def _open_recordings(self):
+        """Open the recordings folder in Windows Explorer."""
+        try:
+            import os
+            rec = Path(config.RECORD_DIR)
+            rec.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(rec))
+        except Exception as e:
+            self._set_banner(f"Could not open the recordings folder: {e}")
 
     # ---------------------------------------------------------------- actions
     def _quit_app(self):
@@ -481,7 +471,9 @@ class SentinelFaceApp(QMainWindow):
         self._set_banner(f"⚠ {short} — retrying.\n"
                          "Check Windows camera privacy settings and that no "
                          "other app is using the camera.")
-        self.statusLine.setText(short)
+        # The banner carries the detail; keep the secondary line distinct.
+        self.statusLine.setText(
+            "Waiting for a camera — monitoring resumes automatically.")
         self.tray.setToolTip(f"{config.APP_NAME} — Camera unavailable")
 
     # ---------------------------------------------------------------- stats

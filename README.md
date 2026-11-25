@@ -198,7 +198,7 @@ Everything lives in `%LOCALAPPDATA%\SentinelFace`:
 ## Development
 
 ```powershell
-python -m unittest discover -s tests -v   # run the test suite (22 tests)
+python -m unittest discover -s tests -v   # run the test suite (23 tests)
 powershell -ExecutionPolicy Bypass -File .\build.ps1   # rebuild dist\SentinelFace.exe
 "C:\Program Files\Inno Setup 7\ISCC.exe" installer\SentinelFace.iss  # build Setup.exe
 ```
