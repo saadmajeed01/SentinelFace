@@ -356,6 +356,42 @@ class UiCleanupTests(GuiSnippetTestCase):
         self.run_snippet(_NO_MENU_SNIPPET)
 
 
+class ThemeTests(unittest.TestCase):
+    def test_system_resolution(self):
+        from gui import theme
+        self.assertIn(theme.system_theme(), ("dark", "light"))
+        self.assertEqual(theme.resolve_theme("dark"), "dark")
+        self.assertEqual(theme.resolve_theme("light"), "light")
+        self.assertIn(theme.resolve_theme("system"), ("dark", "light"))
+
+    def test_default_theme_is_system(self):
+        from gui.settings_store import DEFAULTS
+        self.assertEqual(DEFAULTS["theme"], "system")
+
+
+class PermissionAndAutoStartTests(unittest.TestCase):
+    def test_permission_helpers(self):
+        from gui import permissions
+        self.assertIn(permissions.camera_state(), ("allowed", "denied", "unknown"))
+        self.assertIn(permissions.microphone_state(),
+                      ("allowed", "denied", "unknown"))
+
+    def test_autostart_disable_is_safe(self):
+        from gui import autostart
+        ok, _ = autostart.apply(False)
+        self.assertTrue(ok)
+
+
+class DetectionConfidenceTests(unittest.TestCase):
+    def test_confidence_range(self):
+        import guard
+        self.assertEqual(guard.detection_confidence([]), 0.0)
+        c = guard.detection_confidence([(0.9, 0.1)], threshold=0.34)
+        self.assertGreater(c, 0.0)
+        self.assertLessEqual(c, 100.0)
+        self.assertIn("with_scores", guard.analyze.__code__.co_varnames)
+
+
 class MainPyCompatTests(unittest.TestCase):
     def test_no_pyqt5_only_high_dpi_attribute(self):
         # PyQt5's AA_EnableHighDpiScaling was removed from PyQt6 (Dpi is

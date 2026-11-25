@@ -88,11 +88,18 @@ class SettingsDialog(QDialog):
         themeBox = QGroupBox("Appearance")
         themeLay = QVBoxLayout(themeBox)
         self.cmbTheme = QComboBox()
-        self.cmbTheme.addItem("Dark", "dark")
-        self.cmbTheme.addItem("Light", "light")
+        from gui import theme as theme_mod
+        for value, label in theme_mod.CHOICES:
+            self.cmbTheme.addItem(label, value)
+        idx = self.cmbTheme.findData(str(self._theme or "system").lower())
+        self.cmbTheme.setCurrentIndex(idx if idx >= 0 else 0)
         themeLay.addWidget(self.cmbTheme)
-        self.cmbTheme.setCurrentIndex(
-            0 if str(self._theme or "dark").lower() == "dark" else 1)
+        hint = QLabel(
+            "System Default follows your Windows Light/Dark setting "
+            "automatically. Manual choices are remembered.")
+        hint.setObjectName("dialogHint")
+        hint.setWordWrap(True)
+        themeLay.addWidget(hint)
         lay.addWidget(themeBox)
 
         lay.addStretch(1)

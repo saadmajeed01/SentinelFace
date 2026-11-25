@@ -11,12 +11,12 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import QCoreApplication, Qt
+from PyQt6.QtCore import QCoreApplication, QTimer, Qt
 from PyQt6.QtGui import QAction, QIcon
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QSystemTrayIcon, QMessageBox,
     QMenu, QLabel, QFrame, QVBoxLayout, QHBoxLayout, QWidget,
-    QToolButton, QSizePolicy,
+    QToolButton, QSizePolicy, QProgressBar,
 )
 
 import config
@@ -35,10 +35,25 @@ except ImportError:  # frozen (PyInstaller) onefile builds
     import settings_store
 
 
+def app_icon():
+    """Return the SentinelFace QIcon (frozen-safe)."""
+    from PyQt6.QtGui import QIcon
+    candidates = [Path(__file__).resolve().parent / "icon.ico"]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "gui" / "icon.ico")
+    for p in candidates:
+        if p.exists():
+            return QIcon(str(p))
+    return QIcon()
+
+
 def load_stylesheet(theme="dark"):
     """Load the theme stylesheet (gui/styles.qss or gui/styles_light.qss);
     frozen-safe. Returns "" when the file cannot be found."""
-    name = "styles.qss" if str(theme).lower() != "light" else "styles_light.qss"
+    from gui import theme as theme_mod
+    theme = theme_mod.resolve_theme(theme)
+    name = "styles_light.qss" if theme == theme_mod.LIGHT else "styles.qss"
     candidates = []
     here = Path(__file__).resolve().parent
     candidates.append(here / name)
@@ -61,9 +76,14 @@ class SentinelFaceApp(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{config.APP_NAME} — Security Monitor")
+        self.setWindowIcon(app_icon())
         self.resize(1120, 760)
         self.setMinimumSize(940, 640)
         self._apply_theme()
+        # Follow Windows theme changes when "System Default" is selected
+        self._themeTimer = QTimer(self)
+        self._themeTimer.timeout.connect(self._check_system_theme)
+        self._themeTimer.start(5000)
         self._setup_system_tray()
         self._setup_actions()
         self._setup_ui()
@@ -75,12 +95,30 @@ class SentinelFaceApp(QMainWindow):
         self.actStopMonitor.setEnabled(False)
 
     def _apply_theme(self):
-        """Apply the saved theme (dark by default)."""
+        """Apply the selected theme to the whole application."""
+        from gui import theme as theme_mod
         try:
-            theme = settings_store.load_settings().get("theme", "dark")
+            selection = settings_store.load_settings().get(
+                "theme", theme_mod.SYSTEM)
         except Exception:
-            theme = "dark"
-        self.setStyleSheet(load_stylesheet(theme))
+            selection = theme_mod.SYSTEM
+        resolved = theme_mod.resolve_theme(selection)
+        css = load_stylesheet(selection)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(css)
+            app.setWindowIcon(app_icon())
+        self.setStyleSheet(css)
+        self._applied_theme = resolved
+        self._themeSelection = selection
+
+    def _check_system_theme(self):
+        from gui import theme as theme_mod
+        if getattr(self, "_themeSelection", None) != theme_mod.SYSTEM:
+            return
+        actual = theme_mod.system_theme()
+        if actual != getattr(self, "_applied_theme", None):
+            self._apply_theme()
 
     # ---------------------------------------------------------------- tray
     def _setup_system_tray(self):
@@ -240,6 +278,37 @@ class SentinelFaceApp(QMainWindow):
             cl, "Last Recording", "—", "most recent session")
         lay.addWidget(self.cards)
 
+        # Detection stability (live metrics from the monitor thread)
+        stability = QFrame(objectName="heroCard")
+        stability.setProperty("class", "card")
+        sl = QHBoxLayout(stability)
+        sl.setContentsMargins(20, 14, 20, 14)
+        sl.setSpacing(20)
+        self.stabConfLbl = QLabel("0%", objectName="cardValue")
+        self.stabConfLbl.setMinimumWidth(74)
+        self.stabBar = QProgressBar()
+        self.stabBar.setRange(0, 100)
+        self.stabBar.setValue(0)
+        self.stabBar.setObjectName("stabilityBar")
+        self.stabStateLbl = QLabel("Clear", objectName="cardTitle")
+        self.stabStateLbl.setMinimumWidth(90)
+        self.stabStableLbl = QLabel("Waiting", objectName="cardSubtitle")
+        self.stabStableLbl.setMinimumWidth(90)
+        info = QVBoxLayout()
+        info.addWidget(self.stabStateLbl)
+        info.addWidget(self.stabStableLbl)
+        head = QVBoxLayout()
+        head.addWidget(QLabel("Detection Stability", objectName="cardTitle"))
+        cap = QLabel("Live confidence and tracking stability",
+                     objectName="cardSubtitle")
+        cap.setWordWrap(True)
+        head.addWidget(cap)
+        sl.addLayout(head, 2)
+        sl.addWidget(self.stabConfLbl)
+        sl.addWidget(self.stabBar, 3)
+        sl.addLayout(info, 1)
+        lay.addWidget(stability)
+
         # How it works
         guide = QFrame(objectName="heroCard")
         guide.setProperty("class", "card")
@@ -359,6 +428,10 @@ class SentinelFaceApp(QMainWindow):
             config.STALE_SECONDS = vals["stale_seconds"]
             config.CYCLE_SECONDS = vals["cycle_seconds"]
             settings_store.save_settings(vals)
+            from gui import autostart
+            ok, msg = autostart.apply(bool(vals.get("auto_start")))
+            if not ok:
+                self._set_banner(f"Settings saved, but {msg}")
             sens = vals.get("sensitivity")
             if sens is not None:
                 enroll.set_threshold(sens)
@@ -391,6 +464,7 @@ class SentinelFaceApp(QMainWindow):
         self.btnStop.setEnabled(True)
         self._monitor_thread.statusChanged.connect(self._on_status)
         self._monitor_thread.detectionEvent.connect(self._on_detection)
+        self._monitor_thread.detectionStats.connect(self._on_detection_stats)
         self._monitor_thread.recordingStarted.connect(self._on_record_start)
         self._monitor_thread.recordingStopped.connect(self._on_record_stop)
         self._monitor_thread.errorOccurred.connect(self._on_error)
@@ -452,6 +526,15 @@ class SentinelFaceApp(QMainWindow):
         else:
             self._set_banner("Unknown face left — recording will stop shortly.")
             self.statusLine.setText("Stranger left — recording stopping")
+
+    def _on_detection_stats(self, confidence, face_count, state, stable):
+        """Update the Detection Stability panel with smoothed live metrics."""
+        self.stabConfLbl.setText(f"{int(round(confidence))}%")
+        self.stabBar.setValue(int(round(confidence)))
+        self.stabStateLbl.setText(
+            f"{'Stranger' if state == 'stranger' else 'Clear'}  ({face_count})")
+        self.stabStableLbl.setText(
+            "Stable" if stable else "Settling…")
 
     def _on_record_start(self, session_dir):
         self._recording_session = session_dir

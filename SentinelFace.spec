@@ -15,6 +15,7 @@ hiddenimports = [
     'config', 'guard', 'enroll', 'main',
     'gui.main_window', 'gui.monitor_thread', 'gui.face_manager',
     'gui.enrollment_wizard', 'gui.settings_dialog', 'gui.settings_store',
+    'gui.theme', 'gui.permissions', 'gui.camera_dialog', 'gui.autostart',
     'PyQt6.QtCore', 'PyQt6.QtGui', 'PyQt6.QtWidgets',
 ]
 tmp_ret = collect_all('imageio_ffmpeg')

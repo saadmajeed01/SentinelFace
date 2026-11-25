@@ -13,7 +13,7 @@ DEFAULTS = {
     "cycle_seconds": config.CYCLE_SECONDS,
     "stale_seconds": config.STALE_SECONDS,
     "auto_start": False,
-    "theme": "dark",
+    "theme": "system",
     "camera_index": 0,
 }
 

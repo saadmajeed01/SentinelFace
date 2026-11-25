@@ -457,8 +457,9 @@ def save_intruder_snapshot(frame):
     return path
 
 
-def analyze(frame, threshold=None):
-    """Return (trigger_boxes, owner_boxes).
+def analyze(frame, threshold=None, with_scores=False):
+    """Return (trigger_boxes, owner_boxes) or, with ``with_scores=True``,
+    (trigger_boxes, owner_boxes, face_scores).
 
     Enrolled mode: only faces that do NOT match an enrolled owner
     trigger recording; owner faces are returned separately (drawn cyan in
@@ -470,7 +471,7 @@ def analyze(frame, threshold=None):
     ``threshold`` overrides OWNER_THRESHOLD for this call (e.g. the
     settings dialog's sensitivity slider); None uses the stored default.
     """
-    triggers, owners = [], []
+    triggers, owners, scores = [], [], []
     thr = OWNER_THRESHOLD if threshold is None else float(threshold)
 
     if FACE_DET is not None:
@@ -497,11 +498,17 @@ def analyze(frame, threshold=None):
             faces = _nms(faces, iou_thresh=0.4)
             for row in faces:
                 box = tuple(int(v) for v in row[:4])
+                det_score = float(row[-1])
+                sim = 0.0
                 if OWNER_EMB is not None:
                     aligned = FACE_REC.alignCrop(frame, row)
-                    if owner_score(aligned) >= thr:
+                    sim = owner_score(aligned)
+                    scores.append((det_score, sim))
+                    if sim >= thr:
                         owners.append(box)
                         continue
+                else:
+                    scores.append((det_score, 0.0))
                 triggers.append(box)
 
     if OWNER_EMB is None:
@@ -519,7 +526,24 @@ def analyze(frame, threshold=None):
             for (x, y, w, h) in rects:
                 triggers.append((int(x * 2), int(y * 2), int(w * 2), int(h * 2)))
 
-    return triggers, owners
+    return (triggers, owners, scores) if with_scores else (triggers, owners)
+
+
+def detection_confidence(scores, threshold=None):
+    """Return a 0..100 confidence value for the current detection set.
+
+    Combines detector confidence with how far an unknown face is from the
+    enrolled-owner threshold, so the displayed metric is meaningful.
+    """
+    if not scores:
+        return 0.0
+    thr = OWNER_THRESHOLD if threshold is None else float(threshold)
+    best = 0.0
+    for det, sim in scores:
+        novelty = max(0.0, min(1.0, (thr - sim) / max(thr, 0.01) + 0.5))
+        value = 0.55 * min(1.0, det) + 0.45 * novelty
+        best = max(best, value)
+    return round(best * 100, 1)
 
 
 def _nms(boxes, iou_thresh=0.4):

@@ -184,6 +184,12 @@ class EnrollmentWizard(QDialog):
         self.lblQuality.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lblQuality.setObjectName("stepHint")
 
+        self.lblError = QLabel("")
+        self.lblError.setObjectName("cameraError")
+        self.lblError.setWordWrap(True)
+        self.lblError.setMinimumHeight(90)
+        self.lblError.hide()
+
         self.lblStepTitle = QLabel("Get ready")
         self.lblStepTitle.setObjectName("stepTitle")
         self.lblStepHint = QLabel("Press Start when you're in position")
@@ -214,6 +220,7 @@ class EnrollmentWizard(QDialog):
         lay.addSpacing(10)
         lay.addWidget(self.preview, alignment=Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.lblQuality)
+        lay.addWidget(self.lblError)
         lay.addSpacing(10)
         lay.addWidget(self.lblStepTitle)
         lay.addWidget(self.lblStepHint)
@@ -239,23 +246,59 @@ class EnrollmentWizard(QDialog):
         return f"Person {n}"
 
     # ---------------------------------------------------------------- camera
+    def _show_capture_widgets(self, show):
+        for name in ("preview", "lblQuality", "lblStepTitle", "lblStepHint",
+                     "progress"):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setVisible(show)
+        error = getattr(self, "lblError", None)
+        if error is not None:
+            error.setVisible(not show)
+
+    def _camera_error(self, message):
+        from gui import permissions
+        self._show_capture_widgets(False)
+        error = getattr(self, "lblError", None)
+        if error is not None:
+            error.setText(
+                message + "\n\n" + permissions.camera_permission_hint())
+        btn = getattr(self, "btnStartCam", None)
+        if btn is not None:
+            btn.setEnabled(True)
+
     def _start_camera(self):
-        try:
-            self.cap, self.camera_index = guard.open_camera(self.camera_index)
-        except RuntimeError as e:
-            # Inline guidance instead of a modal error dialog.
-            self.preview.setText("Camera unavailable")
-            self.preview.setStyleSheet(
-                "color: #ef4444; font-size: 14px; font-weight: 600;")
-            self.lblQuality.setText(str(e))
-            self.lblQuality.setStyleSheet("color: #ef4444;")
-            self.lblStepHint.setText(
-                "Enable Settings → Privacy & security → Camera → "
-                "'Let desktop apps access your camera', close other apps "
-                "using the camera, then press Start Camera again.")
-            self.btnStartCam.setEnabled(True)
-            return
-        self.preview.setStyleSheet("")
+        # Ensure the face models are available (fresh installs download them)
+        if guard.FACE_DET is None or guard.FACE_REC is None:
+            try:
+                guard.ensure_models()
+                guard._init_detectors()
+            except Exception:
+                pass
+            if guard.FACE_DET is None or guard.FACE_REC is None:
+                self._camera_error(
+                    "Face detection models are missing. Check your internet "
+                    "connection, then press Start Camera again to retry the "
+                    "download.")
+                return
+
+        while True:
+            try:
+                self.cap, self.camera_index = guard.open_camera(
+                    self.camera_index)
+                break
+            except RuntimeError as e:
+                from gui import camera_dialog, permissions
+                action = camera_dialog.show_camera_error(
+                    self, str(e), detail=permissions.camera_permission_hint())
+                if action == "retry":
+                    continue
+                self._camera_error(str(e))
+                return
+
+        self._show_capture_widgets(True)
+        self.pose_feats = []
+        self._capture_errors = 0
         self.timer.start(30)
         self.btnStartCam.setEnabled(False)
         self._advance_pose(0)
@@ -331,7 +374,17 @@ class EnrollmentWizard(QDialog):
         row = np.array([x, y, w, h, 1.0], dtype=np.float32)
         try:
             feat = enroll._embed(frame, row)
-        except Exception:
+            self._capture_errors = getattr(self, "_capture_errors", 0)
+            self._capture_errors = 0
+        except Exception as e:
+            self._capture_errors = getattr(self, "_capture_errors", 0) + 1
+            if self._capture_errors >= 8:
+                self._capture_errors = 0
+                self.lblError.setText(
+                    "Face capture failed repeatedly. Make sure the model "
+                    "files are present and your face is well lit, then "
+                    f"continue. Last error: {e}")
+                self.lblError.show()
             return
         if not self.pose_feats or max(float(feat @ f) for f in self.pose_feats) < config.NEAR_DUPLICATE:
             self.pose_feats.append(feat)

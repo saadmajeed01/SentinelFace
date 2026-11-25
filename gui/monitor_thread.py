@@ -27,6 +27,7 @@ class MonitorThread(QThread):
 
     statusChanged = pyqtSignal(str)          # "idle" / "monitoring" / "stopped"
     detectionEvent = pyqtSignal(bool, int)   # stranger_found, face_count
+    detectionStats = pyqtSignal(float, int, str, bool)  # confidence, faces, state, stable
     recordingStarted = pyqtSignal(str)       # session dir
     recordingStopped = pyqtSignal(str, float)  # session dir, duration
     errorOccurred = pyqtSignal(str)
@@ -44,10 +45,27 @@ class MonitorThread(QThread):
         self._monitor = None
         self._threshold_override = None
         self._camera_error_reported = False
+        self._confidence = 0.0
+        self._stranger_streak = 0
+        self._last_stats_emit = 0.0
 
     def set_threshold_override(self, threshold):
         """Override the detection threshold (SFace cosine) while running."""
         self._threshold_override = threshold
+
+    def _update_stats(self, scores, stranger_found, face_count):
+        """Smooth confidence with an EMA and debounce state changes."""
+        raw = guard.detection_confidence(scores, self._threshold_override)
+        self._confidence = 0.65 * self._confidence + 0.35 * raw
+        self._stranger_streak = (
+            self._stranger_streak + 1 if stranger_found else 0)
+        state = "stranger" if self._stranger_streak >= 2 else "clear"
+        stable = self._stranger_streak >= 2 or self._stranger_streak == 0
+        now = time.time()
+        if now - self._last_stats_emit >= 0.25:
+            self._last_stats_emit = now
+            self.detectionStats.emit(round(self._confidence, 1), face_count,
+                                     state, stable)
 
     # ---------------------------------------------------------------- control
     def start_monitoring(self, camera_index=0, duration=0.0):
@@ -133,8 +151,10 @@ class MonitorThread(QThread):
                     ok, frame = cap.read()
                     if not ok:
                         break
-                    triggers, owners = guard.analyze(
-                        frame, threshold=self._threshold_override)
+                    triggers, owners, scores = guard.analyze(
+                        frame, threshold=self._threshold_override,
+                        with_scores=True)
+                    self._update_stats(scores, bool(triggers), len(triggers))
                     if triggers:
                         hits += 1
                     if hits >= config.MIN_SAMPLE_HITS:
@@ -183,8 +203,10 @@ class MonitorThread(QThread):
                 if self._duration > 0 and (time.time() - t0) > self._duration:
                     return True
 
-                triggers, owners = guard.analyze(
-                    frame, threshold=self._threshold_override)
+                triggers, owners, scores = guard.analyze(
+                    frame, threshold=self._threshold_override,
+                    with_scores=True)
+                self._update_stats(scores, bool(triggers), len(triggers))
                 found = bool(triggers)
                 if found:
                     last_seen = now

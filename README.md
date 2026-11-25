@@ -18,7 +18,9 @@ records **video + audio together** in real time:
 - **Adjustable sensitivity** — the "Detection Sensitivity" slider maps to
   the SFace cosine threshold (0.25–0.45); changes persist.
 - **Friendly dashboard** — sidebar navigation, one-click Start/Stop,
-  clear status banner, Dark/Light theme, and tooltips throughout.
+  clear status banner, System Default/Light/Dark themes, and tooltips.
+- **Detection Stability panel** — live, smoothed confidence %, face count,
+  and a debounced stable/settling indicator that does not flicker.
 - **System tray + start/stop** — minimize the app to the tray, start/stop
   the duty-cycled monitor from the Monitor menu. A missing camera no longer
   opens modal error dialogs: the app shows a clear, non-blocking message and
@@ -43,10 +45,10 @@ The easiest path:
    (`SentinelFace_Setup.exe`, ~292 MB, unsigned — see [Troubleshooting](#troubleshooting)).
 2. Run `SentinelFace_Setup.exe`.
 
-   * **No admin needed** for the per-user default (`%LOCALAPPDATA%\SentinelFace`).
-   * **Requirements:** Windows 10/11 (x64), ~600 MB free disk space, and an
-     internet connection for the initial model download — *not* required for
-     the installer itself.
+   * **Administrator rights are required** — the installer writes to
+     `C:\Program Files\SentinelFace` (Windows UAC will prompt you).
+   * **Requirements:** Windows 10/11 (x64), ~600 MB free disk space. Internet
+     is not required for the installer itself.
    * During the first run, the models (~38 MB) are downloaded automatically
      if they are missing from `models\`.
 
@@ -62,14 +64,18 @@ all packaged in — nothing is installed system-wide. The installer copies the
 app, both ONNX models and the README, so the complete software is ready to
 run without a separate prerequisite install.
 
-**Permissions:** the per-user install writes only to `%LOCALAPPDATA%` and
-needs no administrator rights. Windows may prompt you (SmartScreen) the
-first time the *unsigned* installer runs — click **More info → Run anyway**.
-When the app first opens the camera or microphone, Windows may show the
-standard *Privacy & security* consent prompt — allow access for desktop
-apps so enrollment and recording work. If you want to install for all
-users instead, run `SentinelFace_Setup.exe /ALLUSERS` from an elevated
-terminal.
+**Where data is stored:** the application files live in
+`C:\Program Files\SentinelFace` (read-only for normal users). All user data —
+enrolled faces, settings, recordings, snapshots, logs — is stored in
+`%LOCALAPPDATA%\SentinelFace`, so the app never needs to write to Program Files.
+
+**Permissions:** Windows UAC prompts for administrator rights during install
+(Program Files + registry). Windows may also prompt (SmartScreen) the first
+time the *unsigned* installer runs — click **More info → Run anyway**. When
+the app first opens the camera or microphone, Windows may show the standard
+*Privacy & security* consent prompt. If camera access is denied, the
+enrollment wizard shows a clear message with an **Open Settings** button that
+takes you straight to `ms-settings:privacy-webcam`.
 
 ### Option 2 — From source
 
@@ -90,10 +96,14 @@ run when missing.
 1. **Enrollment** — the wizard asks how many faces to enroll (1–50), then for
    each person: guided pose/expression steps, samples captured at each step.
    All embeddings are saved to `owner.npz` automatically.
-2. **Monitor start/stop** — use **Monitor → Start Monitor** (or the tray) to
-   begin duty-cycled sampling; **Stop Monitor** releases the camera.
-3. **Settings** — sensitivity, timing, auto-start, alerts, and **Appearance**
-   (Dark or Light theme — switches the whole GUI instantly).
+2. **Monitor start/stop** — use the **Start Monitor / Stop Monitor** buttons
+   (or the tray) to begin/stop duty-cycled sampling. `Ctrl+S` / `Ctrl+Q` work
+   too.
+3. **Detection Stability** — watch the live confidence bar and stable/
+   settling indicator; values are smoothed to avoid flicker.
+4. **Settings** — sensitivity, timing, auto-start (creates the real Startup
+   shortcut), alerts, and **Appearance**: *System Default* (follows Windows
+   Light/Dark automatically), *Dark* or *Light*. Manual choices persist.
 
 ### Managing faces (at any time)
 
@@ -138,7 +148,7 @@ controlled from `services.msc`, PowerShell, or the command line:
 
 ```powershell
 # from an elevated Command Prompt / PowerShell
-$svc = "$env:LOCALAPPDATA\SentinelFace\SentinelFaceService\SentinelFaceService.exe"
+$svc = "C:\Program Files\SentinelFace\SentinelFaceService\SentinelFaceService.exe"
 & $svc install                      # register (manual start)
 sc.exe config SentinelFaceMonitor start= auto    # optional: start at boot
 sc.exe start  SentinelFaceMonitor
@@ -204,7 +214,7 @@ Everything lives in `%LOCALAPPDATA%\SentinelFace`:
 ## Development
 
 ```powershell
-python -m unittest discover -s tests -v   # run the test suite (23 tests)
+python -m unittest discover -s tests -v   # run the test suite (28 tests)
 powershell -ExecutionPolicy Bypass -File .\build.ps1   # rebuild dist\SentinelFace.exe
 "C:\Program Files\Inno Setup 7\ISCC.exe" installer\SentinelFace.iss  # build Setup.exe
 ```
