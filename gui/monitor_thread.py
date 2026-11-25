@@ -43,6 +43,7 @@ class MonitorThread(QThread):
         self._sct = None
         self._monitor = None
         self._threshold_override = None
+        self._camera_error_reported = False
 
     def set_threshold_override(self, threshold):
         """Override the detection threshold (SFace cosine) while running."""
@@ -54,6 +55,7 @@ class MonitorThread(QThread):
         self._duration = duration
         self._paused = False
         self._running = True
+        self._camera_error_reported = False
         if not self.isRunning():
             self.start()
 
@@ -105,9 +107,18 @@ class MonitorThread(QThread):
                 # ---- SAMPLE: open camera briefly ----
                 try:
                     cap, idx = guard.open_camera(self._camera_index)
+                    if self._camera_error_reported:
+                        self._camera_error_reported = False
+                        self.statusChanged.emit("monitoring")
                 except RuntimeError as e:
-                    self.errorOccurred.emit(str(e))
-                    time.sleep(config.CYCLE_SECONDS)
+                    # Report a missing camera ONCE. Repeating a modal error
+                    # from this worker thread would spam dialogs and make the
+                    # app look hung/closed. Keep retrying quietly instead.
+                    if not self._camera_error_reported:
+                        self._camera_error_reported = True
+                        self.errorOccurred.emit(str(e))
+                    self.statusChanged.emit("no-camera")
+                    time.sleep(max(config.CYCLE_SECONDS, 5.0))
                     continue
 
                 if not printed_cam:

@@ -17,8 +17,12 @@ records **video + audio together** in real time:
   plays back at **normal speed** (never fast-forwarded or slowed).
 - **Adjustable sensitivity** — the "Detection Sensitivity" slider maps to
   the SFace cosine threshold (0.25–0.45); changes persist.
+- **Friendly dashboard** — sidebar navigation, one-click Start/Stop,
+  clear status banner, Dark/Light theme, and tooltips throughout.
 - **System tray + start/stop** — minimize the app to the tray, start/stop
-  the duty-cycled monitor from the Monitor menu.
+  the duty-cycled monitor from the Monitor menu. A missing camera no longer
+  opens modal error dialogs: the app shows a clear, non-blocking message and
+  keeps retrying in the background.
 - **Intruder snapshots** — a timestamped frame is saved per intruder
   detection into `snapshots\`.
 
@@ -158,7 +162,7 @@ Everything lives in `%LOCALAPPDATA%\SentinelFace`:
 ## Development
 
 ```powershell
-python -m unittest discover -s tests -v   # run the test suite (19 tests)
+python -m unittest discover -s tests -v   # run the test suite (20 tests)
 powershell -ExecutionPolicy Bypass -File .\build.ps1   # rebuild dist\SentinelFace.exe
 "C:\Program Files\Inno Setup 7\ISCC.exe" installer\SentinelFace.iss  # build Setup.exe
 ```

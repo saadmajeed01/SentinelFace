@@ -352,3 +352,70 @@ QLabel.stepHint {
     color: #9ca3af;
     font-size: 12.5px;
 }
+
+/* ---------------------------------------------------------------- dashboard */
+QLabel#statusBanner {
+    background: #1a1a1e;
+    color: #cbd5e1;
+    border: 1px solid #2a2a32;
+    border-left: 3px solid #3b82f6;
+    border-radius: 8px;
+    padding: 12px 16px;
+    font-size: 13px;
+}
+
+QLabel#statusBanner[state="paused"] {
+    border-left-color: #eab308;
+    color: #fde68a;
+}
+
+QLabel#sideFoot {
+    color: #6b7280;
+    font-size: 11px;
+    padding: 10px 18px;
+}
+
+QToolButton#actionPrimary {
+    background: #3b82f6;
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    padding: 12px 16px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QToolButton#actionPrimary:hover {
+    background: #60a5fa;
+}
+
+QToolButton#actionPrimary:disabled {
+    background: #374151;
+    color: #9ca3af;
+}
+
+QToolButton#actionGhost {
+    background: transparent;
+    color: #cbd5e1;
+    border: 1px solid #3d3d46;
+    border-radius: 8px;
+    padding: 12px 16px;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+QToolButton#actionGhost:hover {
+    background: #24242c;
+    color: #ffffff;
+}
+
+QToolButton#actionGhost:disabled {
+    color: #6b7280;
+    border-color: #2a2a32;
+}
+
+QFrame#heroCard {
+    background: #1a1a1e;
+    border: 1px solid #2a2a32;
+    border-radius: 12px;
+}

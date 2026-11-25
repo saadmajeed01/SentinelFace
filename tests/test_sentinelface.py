@@ -295,6 +295,30 @@ class EnrollmentWizardNamesTests(GuiSnippetTestCase):
         self.run_snippet(_WIZ_SNIPPET)
 
 
+_ERROR_SNIPPET = r'''
+import os, sys
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from PyQt6.QtWidgets import QApplication, QMessageBox
+from unittest.mock import patch
+app = QApplication.instance() or QApplication([])
+from gui.main_window import SentinelFaceApp
+w = SentinelFaceApp()
+with patch.object(QMessageBox, "critical",
+                  side_effect=AssertionError("modal error dialog opened")):
+    w._on_error("No working camera found on indexes 0-3")
+assert "no working camera" in w.statusBanner.text().lower(), w.statusBanner.text()
+assert "retrying" in w.statusBanner.text().lower(), w.statusBanner.text()
+w.close()
+print("SNIPPET_OK", flush=True)
+'''
+
+
+class MainWindowBehaviorTests(GuiSnippetTestCase):
+    def test_camera_error_is_not_modal(self):
+        self.run_snippet(_ERROR_SNIPPET)
+
+
 class MainPyCompatTests(unittest.TestCase):
     def test_no_pyqt5_only_high_dpi_attribute(self):
         # PyQt5's AA_EnableHighDpiScaling was removed from PyQt6 (Dpi is
