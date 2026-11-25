@@ -255,6 +255,7 @@ class SentinelFaceApp(QMainWindow):
             "(LED dark) between samples. Unknown faces start recording; "
             "enrolled faces never do.")
         lay.addWidget(self.statusLine)
+        lay.addStretch(1)
 
         root.addWidget(content, 1)
         self._refresh_stats()
@@ -262,6 +263,7 @@ class SentinelFaceApp(QMainWindow):
     def _build_card(self, parent, title, value):
         card = QFrame(objectName="card")
         card.setProperty("class", "card")
+        card.setMinimumHeight(120)
         cl = QVBoxLayout(card)
         cl.setContentsMargins(18, 16, 18, 16)
         cl.setSpacing(4)
@@ -270,7 +272,7 @@ class SentinelFaceApp(QMainWindow):
         val.setProperty("class", "cardValue")
         cl.addWidget(val)
         cl.addStretch(1)
-        parent.addWidget(card, 1)
+        parent.addWidget(card)
         return val
 
     def _show_dashboard(self):
