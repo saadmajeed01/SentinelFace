@@ -37,19 +37,17 @@ except ImportError:  # frozen (PyInstaller) onefile builds
     import settings_store
 
 
-def load_stylesheet():
-    """Load the dark-theme stylesheet (gui/styles.qss); frozen-safe.
-
-    Returns "" when the file cannot be found, so the app still starts with
-    Qt's default styles in unusual runtimes.
-    """
+def load_stylesheet(theme="dark"):
+    """Load the theme stylesheet (gui/styles.qss or gui/styles_light.qss);
+    frozen-safe. Returns "" when the file cannot be found."""
+    name = "styles.qss" if str(theme).lower() != "light" else "styles_light.qss"
     candidates = []
     here = Path(__file__).resolve().parent
-    candidates.append(here / "styles.qss")
+    candidates.append(here / name)
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        candidates.append(Path(meipass) / "styles.qss")
-        candidates.append(Path(meipass) / "gui" / "styles.qss")
+        candidates.append(Path(meipass) / name)
+        candidates.append(Path(meipass) / "gui" / name)
     for p in candidates:
         try:
             if p.exists():
@@ -66,7 +64,7 @@ class SentinelFaceApp(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"{config.APP_NAME} — Security Monitor")
         self.resize(1024, 720)
-        self.setStyleSheet(load_stylesheet())
+        self._apply_theme()
         self._setup_system_tray()
         self._setup_menus()
         self._setup_ui()
@@ -77,6 +75,14 @@ class SentinelFaceApp(QMainWindow):
         # initial state: monitor stopped, so Start is enabled and Stop is not
         self.actStartMonitor.setEnabled(True)
         self.actStopMonitor.setEnabled(False)
+
+    def _apply_theme(self):
+        """Apply the saved theme (dark by default)."""
+        try:
+            theme = settings_store.load_settings().get("theme", "dark")
+        except Exception:
+            theme = "dark"
+        self.setStyleSheet(load_stylesheet(theme))
 
     # ---------------------------------------------------------------- tray
     def _setup_system_tray(self):
@@ -167,6 +173,12 @@ class SentinelFaceApp(QMainWindow):
         # Bottom status line
         self.statusLine = QLabel("System idle — camera released, LED off between samples")
         self.statusLine.setObjectName("stepHint")
+        self.statusLine.setToolTip(
+            "Duty-cycled monitor: the camera opens for a ~1 s sample every "
+            "5 s and stays off (LED dark) between samples. When anyone "
+            "unrecognized is spotted, webcam + screen recording starts "
+            "automatically and stops after the last stranger is gone."
+        )
         lay.addWidget(self.statusLine)
 
     def _build_card(self, parent, title, value, accent, value_key=""):
@@ -225,12 +237,14 @@ class SentinelFaceApp(QMainWindow):
         current_sens = 0.34
         if data is not None:
             current_sens = float(data["threshold"])
+        st = settings_store.load_settings()
         sdlg = settings_dialog.SettingsDialog(
             self,
             sensitivity=current_sens,
             cycle_seconds=config.CYCLE_SECONDS,
             stale_seconds=config.STALE_SECONDS,
-            auto_start=settings_store.load_settings().get("auto_start", False),
+            auto_start=st.get("auto_start", False),
+            theme=st.get("theme", "dark"),
         )
         if sdlg.exec():
             vals = sdlg.values()
@@ -249,6 +263,8 @@ class SentinelFaceApp(QMainWindow):
                         self.statusLine.setText(
                             f"Sensitivity updated to {sens:.2f}"
                         )
+            if vals.get("theme"):
+                self._apply_theme()
             self._refresh_stats()
 
     def _about(self):
@@ -256,9 +272,11 @@ class SentinelFaceApp(QMainWindow):
             self,
             f"About {config.APP_NAME}",
             f"{config.APP_NAME} v2.0\n\n"
-            "Face-aware security monitor for Windows laptops.\n"
-            "Enroll trusted faces; strangers trigger simultaneous audio+video "
-            "recording, muxed to real-time MP4.\n\n"
+            "Face-aware, duty-cycled security monitor for Windows laptops.\n"
+            "Enroll trusted faces (1–50); strangers trigger simultaneous "
+            "audio+video recording, muxed to real-time MP4 with "
+            "timestamped intruder snapshots.\n\n"
+            f"Source: {config.APP_DIR}\n\n"
             "Open-source. For authorized use only."
         )
 
@@ -364,6 +382,9 @@ class SentinelFaceApp(QMainWindow):
         if data is not None:
             unique = int(len(np.unique(data["people"])))
             self.face_card_val.setText(str(unique))
+            self.face_card_val.setToolTip(
+                f"Enrolled faces ({unique}). Monitor ignores them; strangers trigger recording."
+            )
         # count recordings in RECORD_DIR
         try:
             from pathlib import Path

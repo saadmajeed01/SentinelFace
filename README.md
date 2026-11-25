@@ -29,7 +29,7 @@ records **video + audio together** in real time:
 The easiest path:
 
 1. Download the installer from the
-   [SentinelFace-2.0 release page](https://github.com/saadmajeed01/LaptopGuard/releases/tag/SentinelFace-2.0)
+   [SentinelFace-2.0 release page](https://github.com/saadmajeed01/SentinelFace/releases/tag/SentinelFace-2.0)
    (`SentinelFace_Setup.exe`, ~202 MB, unsigned — see [Troubleshooting](#troubleshooting)).
 2. Run `SentinelFace_Setup.exe`.
 
@@ -48,7 +48,18 @@ The easiest path:
 
 The bundled `SentinelFace.exe` is fully self-contained: Python, OpenCV, the
 face models (YuNet + SFace), ffmpeg (via `imageio-ffmpeg`) and PortAudio are
-all packaged in — nothing is installed system-wide.
+all packaged in — nothing is installed system-wide. The installer copies the
+app, both ONNX models and the README, so the complete software is ready to
+run without a separate prerequisite install.
+
+**Permissions:** the per-user install writes only to `%LOCALAPPDATA%` and
+needs no administrator rights. Windows may prompt you (SmartScreen) the
+first time the *unsigned* installer runs — click **More info → Run anyway**.
+When the app first opens the camera or microphone, Windows may show the
+standard *Privacy & security* consent prompt — allow access for desktop
+apps so enrollment and recording work. If you want to install for all
+users instead, run `SentinelFace_Setup.exe /ALLUSERS` from an elevated
+terminal.
 
 ### Option 2 — From source
 
@@ -71,7 +82,8 @@ run when missing.
    All embeddings are saved to `owner.npz` automatically.
 2. **Monitor start/stop** — use **Monitor → Start Monitor** (or the tray) to
    begin duty-cycled sampling; **Stop Monitor** releases the camera.
-3. **Settings** — sensitivity, timing, auto-start, alerts.
+3. **Settings** — sensitivity, timing, auto-start, alerts, and **Appearance**
+   (Dark or Light theme — switches the whole GUI instantly).
 
 ### Managing faces (at any time)
 
@@ -146,7 +158,7 @@ Everything lives in `%LOCALAPPDATA%\SentinelFace`:
 ## Development
 
 ```powershell
-python -m unittest discover -s tests -v   # run the test suite (18 tests)
+python -m unittest discover -s tests -v   # run the test suite (19 tests)
 powershell -ExecutionPolicy Bypass -File .\build.ps1   # rebuild dist\SentinelFace.exe
 "C:\Program Files\Inno Setup 7\ISCC.exe" installer\SentinelFace.iss  # build Setup.exe
 ```

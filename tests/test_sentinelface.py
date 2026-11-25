@@ -126,9 +126,10 @@ class SettingsDialogTests(unittest.TestCase):
         d = SettingsDialog()
         vals = d.values()
         for key in ("sensitivity", "audio_alerts", "visual_alerts",
-                    "cycle_seconds", "stale_seconds", "auto_start"):
+                    "cycle_seconds", "stale_seconds", "auto_start", "theme"):
             self.assertIn(key, vals)
         self.assertIsInstance(vals["sensitivity"], float)
+        self.assertIn(vals["theme"], ("dark", "light"))
 
 
 class MainWindowImportTests(unittest.TestCase):
@@ -150,6 +151,16 @@ class StylesheetTests(unittest.TestCase):
         css = load_stylesheet()
         self.assertGreater(len(css), 1000)
         self.assertIn("QWidget", css)
+
+    def test_light_and_dark_themes_are_distinct(self):
+        from gui.main_window import load_stylesheet
+        dark = load_stylesheet("dark")
+        light = load_stylesheet("light")
+        self.assertGreater(len(dark), 1000)
+        self.assertGreater(len(light), 1000)
+        self.assertNotEqual(dark, light)
+        self.assertIn("#121214", dark)
+        self.assertIn("#f9fafb", light)
 
 
 class GuardModelTests(unittest.TestCase):

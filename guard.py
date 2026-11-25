@@ -104,6 +104,7 @@ def ensure_models():
 
     Returns True when both models are available (present or downloaded).
     """
+    from config import MODEL_URLS
     ok = True
     for name, url in MODEL_URLS.items():
         if _find(name, MODELS_DIR):

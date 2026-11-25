@@ -7,7 +7,7 @@ Detection sensitivity, audio/visual alerts, and auto-start configuration.
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QSlider, QCheckBox, QGroupBox, QFormLayout, QSpinBox,
+    QSlider, QCheckBox, QGroupBox, QFormLayout, QSpinBox, QComboBox,
 )
 
 import config
@@ -16,7 +16,7 @@ import config
 class SettingsDialog(QDialog):
     def __init__(self, parent=None, sensitivity=0.34, audio_alerts=True,
                  visual_alerts=True, cycle_seconds=5.0, stale_seconds=10.0,
-                 auto_start=False):
+                 auto_start=False, theme="dark"):
         super().__init__(parent)
         self.setWindowTitle(f"Settings — {config.APP_NAME}")
         self.setMinimumWidth(560)
@@ -26,6 +26,7 @@ class SettingsDialog(QDialog):
         self._cycle_seconds = cycle_seconds
         self._stale_seconds = stale_seconds
         self._auto_start = auto_start
+        self._theme = theme
         self._build_ui()
 
     def _build_ui(self):
@@ -83,6 +84,17 @@ class SettingsDialog(QDialog):
         startLay.addWidget(self.chkAutoStart)
         lay.addWidget(startBox)
 
+        # Theme
+        themeBox = QGroupBox("Appearance")
+        themeLay = QVBoxLayout(themeBox)
+        self.cmbTheme = QComboBox()
+        self.cmbTheme.addItem("Dark", "dark")
+        self.cmbTheme.addItem("Light", "light")
+        themeLay.addWidget(self.cmbTheme)
+        self.cmbTheme.setCurrentIndex(
+            0 if str(self._theme or "dark").lower() == "dark" else 1)
+        lay.addWidget(themeBox)
+
         lay.addStretch(1)
 
         btnRow = QHBoxLayout()
@@ -116,4 +128,5 @@ class SettingsDialog(QDialog):
             "cycle_seconds": float(self.spnCycle.value()),
             "stale_seconds": float(self.spnStale.value()),
             "auto_start": self.chkAutoStart.isChecked(),
+            "theme": self.cmbTheme.currentData() or "dark",
         }
