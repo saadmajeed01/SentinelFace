@@ -71,7 +71,45 @@ def _find(name, *bases):
         p = base / name
         if p.exists():
             return p
+    # frozen onefile builds extract bundled data to sys._MEIPASS
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        p = Path(meipass) / name
+        if p.exists():
+            return p
     return None
+
+
+def _download_file(url, dest):
+    """Download url to dest, returning True on success (skip if present)."""
+    import urllib.request
+    if dest.exists() and dest.stat().st_size > 1000:
+        return True
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    logging.info("downloading %s -> %s", url, dest)
+    try:
+        urllib.request.urlretrieve(url, str(dest))
+    except Exception as e:
+        logging.warning("model download failed (%s): %s", url, e)
+        return False
+    if dest.exists() and dest.stat().st_size > 1000:
+        logging.info("downloaded %s (%d bytes)", dest.name, dest.stat().st_size)
+        return True
+    logging.warning("model download produced empty file: %s", dest)
+    return False
+
+
+def ensure_models():
+    """Download YuNet + SFace ONNX models into MODELS_DIR when missing.
+
+    Returns True when both models are available (present or downloaded).
+    """
+    ok = True
+    for name, url in MODEL_URLS.items():
+        if _find(name, MODELS_DIR):
+            continue
+        ok = _download_file(url, MODELS_DIR / name) and ok
+    return ok
 
 
 def _init_detectors():
@@ -93,6 +131,11 @@ def _init_detectors():
 
     yunet = _find(YUNET_NAME, MODELS_DIR, LEGACY_DIR / "models")
     sface = _find(SFACE_NAME, MODELS_DIR, LEGACY_DIR / "models")
+    if not (yunet and sface):
+        # Models missing (e.g. first run from source): download them.
+        ensure_models()
+        yunet = _find(YUNET_NAME, MODELS_DIR, LEGACY_DIR / "models")
+        sface = _find(SFACE_NAME, MODELS_DIR, LEGACY_DIR / "models")
     FACE_DET = None
     FACE_REC = None
     if yunet and sface:

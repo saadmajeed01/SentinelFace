@@ -10,6 +10,7 @@ Recordings/
 # build artifacts
 dist/
 build/
+Output/
 *.spec
 __pycache__/
 *.pyc

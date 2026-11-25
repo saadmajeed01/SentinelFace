@@ -16,7 +16,10 @@ from pathlib import Path
 from PyQt6.QtCore import QThread, pyqtSignal
 
 import config
-import guard  # noqa: F401  (project-root modules, see gui/__init__.py)
+try:
+    from gui import guard  # when the gui package is importable (source runs)
+except ImportError:  # frozen (PyInstaller) onefile builds
+    import guard
 
 
 class MonitorThread(QThread):

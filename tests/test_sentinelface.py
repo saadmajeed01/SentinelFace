@@ -144,5 +144,155 @@ class MainWindowImportTests(unittest.TestCase):
             w.close()
 
 
+class StylesheetTests(unittest.TestCase):
+    def test_stylesheet_loads_from_source(self):
+        from gui.main_window import load_stylesheet
+        css = load_stylesheet()
+        self.assertGreater(len(css), 1000)
+        self.assertIn("QWidget", css)
+
+
+class GuardModelTests(unittest.TestCase):
+    def test_find_uses_known_model_locations(self):
+        import guard
+        for name in (guard.YUNET_NAME, guard.SFACE_NAME):
+            p = guard._find(name, guard.MODELS_DIR,
+                            guard.LEGACY_DIR / "models")
+            self.assertIsNotNone(p)
+
+    def test_download_file_skips_existing_large_file(self):
+        import guard
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "m.onnx"
+            f.write_bytes(b"x" * 2000)
+            # existing file -> True without network
+            self.assertTrue(guard._download_file("http://x.invalid/m.onnx", f))
+            # missing file, unreachable host -> False without raising
+            f2 = Path(td) / "missing.onnx"
+            self.assertFalse(guard._download_file("http://127.0.0.1:1/nope.onnx", f2))
+
+
+class GuiSnippetTestCase(unittest.TestCase):
+    """Base class that runs GUI snippets in a subprocess.
+
+    Qt widget construction can hard-crash (STATUS_STACK_BUFFER_OVERRUN)
+    in some environments when run inside the unittest process; running in
+    a subprocess isolates any such crash and yields a clean pass/fail.
+    """
+
+    def run_snippet(self, code):
+        import subprocess
+        root = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        snippet = root / "tests" / "_gui_snippet_tmp.py"
+        snippet.write_text(code, encoding="utf-8")
+        try:
+            r = subprocess.run(
+                [sys.executable, str(snippet)], capture_output=True,
+                text=True, cwd=str(root), timeout=180)
+            self.assertEqual(
+                r.returncode, 0,
+                f"snippet failed rc={r.returncode}\n"
+                f"STDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}")
+            self.assertIn("SNIPPET_OK", r.stdout)
+        finally:
+            try:
+                snippet.unlink()
+            except OSError:
+                pass
+
+
+_FM_SNIPPET = r'''
+import os, sys, tempfile
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import numpy as np
+from pathlib import Path
+from PyQt6.QtWidgets import QApplication
+app = QApplication.instance() or QApplication([])
+import guard
+guard.OWNER_PATH = Path(tempfile.mkdtemp(prefix="sf_fm_test_")) / "owner.npz"
+import enroll
+rng = np.random.default_rng(3)
+enroll._write_owner(rng.random((6, 16)).astype("float32"),
+                    np.asarray([0, 0, 0, 1, 1, 1], dtype=np.int16))
+from gui.face_manager import FaceManager
+fm = FaceManager()
+assert fm.list.count() == 2, f"expected 2 items, got {fm.list.count()}"
+%EXTRA%
+print("SNIPPET_OK", flush=True)
+'''
+
+_FM_REMOVE_ALL = _FM_SNIPPET.replace(
+    "%EXTRA%",
+    r'''
+from unittest.mock import patch
+from PyQt6.QtWidgets import QMessageBox
+with patch.object(QMessageBox, "question",
+                  return_value=QMessageBox.StandardButton.Yes):
+    fm.remove_all_faces()
+data = enroll.load_owner()
+assert len(np.unique(data["people"])) == 0, data["people"]
+assert fm.list.count() == 0
+''')
+
+_WIZ_SNIPPET = r'''
+import os, sys, tempfile
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import numpy as np
+from pathlib import Path
+from PyQt6.QtWidgets import QApplication
+app = QApplication.instance() or QApplication([])
+import guard
+guard.OWNER_PATH = Path(tempfile.mkdtemp(prefix="sf_wiz_test_")) / "owner.npz"
+from gui.enrollment_wizard import EnrollmentWizard
+dlg = EnrollmentWizard()
+dlg.all_feats = [np.zeros(16, "float32") for _ in range(4)]
+dlg.all_person_labels = [0, 0, 1, 1]
+dlg.person_names = ["Ann", "Bob"]
+dlg.merge_with = {
+    "embeddings": np.zeros((2, 16), "float32"),
+    "people": np.asarray([0, 0], dtype=np.int16),
+    "names": np.asarray(["Old", "Old"], dtype=object),
+}
+from unittest.mock import patch
+from PyQt6.QtWidgets import QMessageBox
+with patch.object(QMessageBox, "information", return_value=None):
+    dlg._save_all()
+import enroll
+data = enroll.load_owner()
+names = [str(n) for n in data["names"]]
+people = list(data["people"])
+assert len(names) == len(people), (names, people)
+assert "Ann" in names and "Bob" in names and "Old" in names
+print("SNIPPET_OK", flush=True)
+'''
+
+
+class FaceManagerTests(GuiSnippetTestCase):
+    """Exercise the manager's add/view/remove UX paths offscreen."""
+
+    def test_refresh_counts_faces(self):
+        self.run_snippet(_FM_SNIPPET.replace("%EXTRA%", ""))
+
+    def test_remove_all_faces_clears_database(self):
+        self.run_snippet(_FM_REMOVE_ALL)
+
+
+class EnrollmentWizardNamesTests(GuiSnippetTestCase):
+    def test_save_all_names_align_with_people_when_merging(self):
+        self.run_snippet(_WIZ_SNIPPET)
+
+
+class MainPyCompatTests(unittest.TestCase):
+    def test_no_pyqt5_only_high_dpi_attribute(self):
+        # PyQt5's AA_EnableHighDpiScaling was removed from PyQt6 (Dpi is
+        # always enabled there); make sure it is not used programmatically.
+        root = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        src = (root / "main.py").read_text(encoding="utf-8")
+        self.assertNotIn("setAttribute", src)
+        self.assertNotIn("Qt.ApplicationAttribute", src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

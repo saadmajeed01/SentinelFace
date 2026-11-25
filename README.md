@@ -9,49 +9,122 @@ records **video + audio together** in real time:
 - **Face enrollment** — run the setup wizard once per person: guided
   multi-angle + expression checkpoints. Enrolled faces are **ignored**;
   any unknown face triggers recording.
+- **Dynamic face count (1–50)** — add or remove enrolled faces at any time
+  from the **Manage Faces** dialog; data persists in
+  `%LOCALAPPDATA%\SentinelFace\owner.npz` across restarts.
 - **Audio + video recorded together** — microphone, webcam and screen are
   captured simultaneously and muxed into a single **MP4 (H.264 + AAC)** that
   plays back at **normal speed** (never fast-forwarded or slowed).
-- **Correct trigger rules** — recording *starts and continues* while any
-  unrecognized face is in frame (even if a recognized face is also present),
-  and *stops only* when the frame holds exclusively recognized faces (or none).
-- **Enrollment persists** — trained faces are stored in
-  `%LOCALAPPDATA%\SentinelFace\owner.npz` and reused on every later run. The
-  wizard offers **keep / retrain / add new faces** instead of forcing a reset.
-- **Auto-start** — a Startup shortcut launches the hidden monitor at every
-  login (no window, no console).
+- **Adjustable sensitivity** — the "Detection Sensitivity" slider maps to
+  the SFace cosine threshold (0.25–0.45); changes persist.
+- **System tray + start/stop** — minimize the app to the tray, start/stop
+  the duty-cycled monitor from the Monitor menu.
+- **Intruder snapshots** — a timestamped frame is saved per intruder
+  detection into `snapshots\`.
 
-## The .exe
+## Installation
 
-```
-SentinelFace.exe            # setup wizard: enroll/keep faces, install
-                            # auto-start, start the monitor
-SentinelFace.exe monitor    # hidden monitor (what the Startup shortcut runs)
-```
+### Option 1 — Installer (recommended)
 
-On first run the wizard downloads the face models (~38 MB), then walks you
-through enrollment. On later runs it detects the existing enrollment and
-asks what you want to do:
+The easiest path:
 
-| Key | Action |
-|---|---|
-| `1` | **keep** – reuse the saved faces, no retraining |
-| `2` | **retrain** – replace every enrolled face |
-| `3` | **add** – enroll extra people and keep the existing ones |
-| `ESC` | cancel |
+1. Download the installer `SentinelFace_Setup.exe` (202 MB, unsigned — see
+   [Troubleshooting](#troubleshooting)) from the **Releases** page of
+   [saadmajeed01/LaptopGuard](https://github.com/saadmajeed01/LaptopGuard).
+2. Run `SentinelFace_Setup.exe`.
 
-## Running from source
+   * **No admin needed** for the per-user default (`%LOCALAPPDATA%\SentinelFace`).
+   * **Requirements:** Windows 10/11 (x64), ~50 MB free disk space, and an
+     internet connection for the initial model download — *not* required for
+     the installer itself.
+   * During the first run, the models (~38 MB) are downloaded automatically
+     if they are missing from `models\`.
+
+   Optional task (unchecked by default): **"Start the SentinelFace monitor
+   automatically at login"** — adds `SentinelFace.lnk` to the Startup folder,
+   launching the hidden monitor (`SentinelFace.exe --monitor`).
+
+3. Launch **SentinelFace** from the Start Menu.
+
+The bundled `SentinelFace.exe` is fully self-contained: Python, OpenCV, the
+face models (YuNet + SFace), ffmpeg (via `imageio-ffmpeg`) and PortAudio are
+all packaged in — nothing is installed system-wide.
+
+### Option 2 — From source
 
 ```powershell
 pip install -r requirements.txt
-python main.py                # setup wizard
-python main.py monitor        # hidden monitor
-python enroll.py --people 2   # enrollment only
-python enroll.py --people 1 --merge   # add one face to the existing set
-python verify_face.py <photo> # self-test: owner vs stranger scoring
+python main.py          # modern GUI (enrollment wizard, monitor controls)
+python main.py --enroll # wizard only
+python main.py --monitor  # hidden duty-cycled monitor
 ```
 
-Models (~38 MB, YuNet + SFace) are downloaded on first run.
+Models are auto-downloaded to `%LOCALAPPDATA%\SentinelFace\models` on first
+run when missing.
+
+## Usage
+
+### First run
+
+1. **Enrollment** — the wizard asks how many faces to enroll (1–50), then for
+   each person: guided pose/expression steps, samples captured at each step.
+   All embeddings are saved to `owner.npz` automatically.
+2. **Monitor start/stop** — use **Monitor → Start Monitor** (or the tray) to
+   begin duty-cycled sampling; **Stop Monitor** releases the camera.
+3. **Settings** — sensitivity, timing, auto-start, alerts.
+
+### Managing faces (at any time)
+
+Menu → **Enrollment → Manage / Remove Faces**:
+
+- lists every enrolled face with a thumbnail, name and sample count;
+- **Add New Face** — opens the enrollment wizard, merging with existing data;
+- **Remove Selected** — removes one face (confirm dialog);
+- **Remove All** — wipes the enrollment (confirm dialog);
+- **Refresh** — re-reads `owner.npz` from disk;
+
+Changes persist immediately; the monitor picks them up on the next cycle.
+Camera or capture errors show a clear message dialog.
+
+### How it decides
+
+1. Every ~5 s the camera opens for 8 frames (LED off between samples).
+2. YuNet finds faces; SFace scores each against every enrolled sample
+   (cosine, threshold calibrated at enrollment, clamped to 0.25–0.42).
+3. A below-threshold face = **stranger** → recording starts.
+4. While **any** stranger face is visible the recording continues — even when
+   recognized faces are in the same frame. Enrolled faces alone never start
+   or sustain a recording.
+5. Recording stops only after ~10 s with **no** stranger visible (i.e. only
+   recognized faces, or an empty frame).
+
+### Real-time audio + video
+
+Camera frames are written on a fixed wall-clock schedule (20 fps) and the
+screen at 10 fps, so the frame count always matches elapsed time — playback
+is real time. The microphone is captured in parallel and, at stop, ffmpeg
+(bundled via `imageio-ffmpeg`) remuxes each AVI into an MP4 with an AAC
+audio track. If audio or ffmpeg is unavailable, the AVI (and a WAV) are kept
+instead.
+
+## Troubleshooting
+
+- **SmartScreen/Defender warning** — expected for unsigned PyInstaller
+  executables; click **More info → Run anyway**. Sign the binary if you want
+  it quiet.
+- **"No working camera found"** — check *Settings → Privacy & Security →
+  Camera → "Let desktop apps access your camera"* is On, and the camera isn't
+  already in use by another app. The error text repeats this hint.
+- **Audio missing from recordings** — PortAudio (sounddevice) needs access
+  to the microphone; check the microphone privacy setting above. A log line
+  `audio disabled: ...` appears in `guard.log` when audio is unavailable.
+- **Models missing** — `guard.log` gets `downloading <url>` on first run;
+  ensure you have internet at least once, or manually copy the two `.onnx`
+  files from `models/` into `%LOCALAPPDATA%\SentinelFace\models\`.
+- **App not listed in the Startup folder** — enable the optional "Start the
+  SentinelFace monitor automatically at login" task during install.
+- **Installer/uninstaller issues** — `LOCALAPPDATA\SentinelFace\guard.log`
+  and the `is-*.tmp` folders under `LOCALAPPDATA\Temp` hold details.
 
 ## Files
 
@@ -59,72 +132,71 @@ Everything lives in `%LOCALAPPDATA%\SentinelFace`:
 
 | Path | Purpose |
 |---|---|
-| `models\` | face detection + recognition models |
+| `SentinelFace.exe` (installed app) | frozen, self-contained executable |
+| `models\` | face detection + recognition models (YuNet + SFace) |
 | `owner.npz` | enrolled face embeddings + threshold (persists across runs) |
 | `Recordings\session_*\camera_*.mp4` | webcam + mic (H.264 + AAC) |
-| `Recordings\session_*\screen_*.mp4`  | screen + mic (H.264 + AAC) |
-| `Recordings\session_*\audio_*.wav`   | kept only if MP4 muxing is unavailable |
+| `Recordings\session_*\screen_*.mp4` | screen + mic (H.264 + AAC) |
+| `snapshots\intruder_*.jpg` | timestamped intruder frames |
+| `faces\person_*.png` | thumbnails for the face manager |
+| `settings.json` | GUI settings (sensitivity, timing, auto-start) |
 | `guard.log` | activity log (works with no console) |
 | `guard.pid` | running monitor's PID |
 
-## How it decides
+## Development
 
-1. Every 5 s the camera opens for 8 frames (LED off between samples).
-2. YuNet finds faces; SFace scores each against every enrolled sample
-   (cosine, threshold calibrated at enrollment, clamped to 0.25–0.42).
-3. A below-threshold face = **stranger** → recording starts (beep + red REC).
-4. While **any** stranger face is visible the recording continues — even when
-   recognized faces are in the same frame. Enrolled faces alone never start
-   or sustain a recording.
-5. Recording stops only after 10 s with **no** stranger visible (i.e. only
-   recognized faces, or an empty frame).
+```powershell
+python -m unittest discover -s tests -v   # run the test suite (18 tests)
+powershell -ExecutionPolicy Bypass -File .\build.ps1   # rebuild dist\SentinelFace.exe
+"C:\Program Files\Inno Setup 7\ISCC.exe" installer\SentinelFace.iss  # build Setup.exe
+```
 
-Because enrolled mode is face-based, a stranger must be **facing the
-camera** to be caught (they will be — they have to look at the screen).
+Notes:
 
-## Real-time audio + video
+- Source runs use `python main.py` — same as the exe, with live models in
+  `models/` (auto-downloaded).
+- `tests/` uses only stdlib `unittest` (plus Qt offscreen).
+- GUI smoke test: `QT_QPA_PLATFORM=offscreen python -c "import main; from PyQt6.QtWidgets import QApplication; app=QApplication([]); from gui.main_window import SentinelFaceApp; w=SentinelFaceApp(); w._refresh_stats(); w.close()"`.
 
-Camera frames are written on a fixed wall-clock schedule (20 fps) and the
-screen at 10 fps, so the frame count always matches elapsed time — playback
-is real time. The microphone is captured in parallel (44.1 kHz) and, at
-stop, ffmpeg (bundled via `imageio-ffmpeg`) remuxes each AVI into an MP4 with
-an AAC audio track. If audio or ffmpeg is unavailable, the AVI (and a WAV)
-are kept instead.
+## Building
 
-## Building the .exe
+### The standalone .exe
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
+# -> dist\SentinelFace.exe (self-contained, ~166 MB)
 ```
-
-The script installs the dependencies, then runs PyInstaller to produce a
-single self-contained `dist\SentinelFace.exe` (bundles Python, OpenCV, the
-face models, ffmpeg and PortAudio — no installation needed on the target
-machine). Result: `dist\SentinelFace.exe`.
 
 Manual equivalent:
 
 ```powershell
 pip install -r requirements.txt pyinstaller
 $cv2data = python -c "import cv2, os; print(os.path.join(os.path.dirname(cv2.__file__), 'data'))"
-pyinstaller --onefile --noconsole --name SentinelFace `
-            --add-data "models;models" `
-            --add-data "$cv2data;cv2/data" `
-            --collect-all imageio_ffmpeg `
-            --collect-all sounddevice `
-            main.py
+python -m PyInstaller --onefile --noconsole --name SentinelFace `
+    --add-data "models;models" --add-data "$cv2data;cv2/data" `
+    --collect-all imageio_ffmpeg --collect-all sounddevice `
+    main.py
 ```
 
-> **Antivirus note:** unsigned PyInstaller executables that open a camera
-> are frequently flagged by SmartScreen/Defender heuristics. Expect an
-> "unrecognized app" prompt; add an exclusion or sign the binary if you
-> want it quiet.
+### The installer
+
+Requires **Inno Setup 7** (download from <https://jrsoftware.org/isdl.php>).
+Then:
+
+```powershell
+& "C:\Program Files\Inno Setup 7\ISCC.exe" installer\SentinelFace.iss
+# -> installer\Output\SentinelFace_Setup.exe (~202 MB)
+```
+
+The script installs `dist\SentinelFace.exe`, `models\*.onnx` and
+`README.md`, creates the Start Menu entry, optionally a Desktop entry and
+the Startup entry, and registers the uninstaller (`unins000.exe`).
 
 ## Privacy & legality
 
 This tool records **your own laptop** to catch **other people** using it.
-Recording people without their consent can be illegal depending on where
-and how the laptop is used (bathrooms, private spaces, two-party consent
+Recording people without their consent can be illegal depending on where and
+how the laptop is used (bathrooms, private spaces, two-party consent
 jurisdictions, etc.). Know the law where you live before deploying it.
 
 ## License

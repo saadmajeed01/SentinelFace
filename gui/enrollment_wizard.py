@@ -18,7 +18,10 @@ from PyQt6.QtWidgets import (
 
 import config
 import enroll
-import guard
+try:
+    import guard
+except ImportError:  # frozen (PyInstaller) onefile builds
+    import guard
 
 
 def frame_to_pixmap(frame: np.ndarray) -> QPixmap:
@@ -420,11 +423,21 @@ class EnrollmentWizard(QDialog):
         else:
             all_people = np.asarray(new_labels, dtype=np.int16)
 
-        # Concatenate names: existing + new (with offset-aware naming)
+        # Concatenate names: build a per-person name map and emit one name
+        # per entry in all_people (existing + new), so the names array stays
+        # aligned with the people array even when merging without names.
+        name_by_id = {}
         if existing_names is not None:
-            all_names = np.concatenate([existing_names, self._build_concat_names(remap, offset)], dtype=object)
-        else:
-            all_names = self._build_concat_names(remap, offset)
+            for i, p in enumerate(np.asarray(existing_people)):
+                name_by_id.setdefault(int(p), str(existing_names[i]))
+        new_ids_sorted = sorted(remap.values())
+        for pid, name in zip(new_ids_sorted, self.person_names):
+            name_by_id[pid] = name
+        names_list = []
+        for p in np.asarray(all_people):
+            pid = int(p)
+            names_list.append(name_by_id.get(pid, f"Person {pid + 1}"))
+        all_names = np.asarray(names_list, dtype=object)
 
         summary = enroll._write_owner(
             all_feats,
@@ -438,21 +451,6 @@ class EnrollmentWizard(QDialog):
         )
         self.accept()
 
-    def _build_concat_names(self, remap, offset):
-        """Build the full names array when concatenating with existing enrollments.
-
-        For each new person slot we emit the name string; existing persons keep
-        their original names from merge_with."""
-        names = []
-        # existing names come first (already in correct order from merge_with)
-        if len(remap) > 0 and offset > 0:
-            # existing person names are already positioned by their original ids;
-            # we just pass them through.  The caller already concatenated them.
-            pass
-        # new persons: assign names from self.person_names offset-aware
-        for pid, name in enumerate(self.person_names):
-            names.append(name)
-        return np.asarray(names, dtype=object)
 
     def closeEvent(self, event):
         self.timer.stop()

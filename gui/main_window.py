@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import QCoreApplication, QTimer
+from PyQt6.QtCore import QCoreApplication, QTimer, Qt
 from PyQt6.QtGui import QAction, QIcon, QCloseEvent
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QSystemTrayIcon, QMessageBox,
@@ -23,11 +23,40 @@ from PyQt6.QtWidgets import (
 import config
 import guard
 import enroll
-from . import monitor_thread
-from . import face_manager
-from . import settings_dialog
-from . import enrollment_wizard
-from . import settings_store
+try:
+    from gui import monitor_thread
+    from gui import face_manager
+    from gui import settings_dialog
+    from gui import enrollment_wizard
+    from gui import settings_store
+except ImportError:  # frozen (PyInstaller) onefile builds
+    import monitor_thread
+    import face_manager
+    import settings_dialog
+    import enrollment_wizard
+    import settings_store
+
+
+def load_stylesheet():
+    """Load the dark-theme stylesheet (gui/styles.qss); frozen-safe.
+
+    Returns "" when the file cannot be found, so the app still starts with
+    Qt's default styles in unusual runtimes.
+    """
+    candidates = []
+    here = Path(__file__).resolve().parent
+    candidates.append(here / "styles.qss")
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "styles.qss")
+        candidates.append(Path(meipass) / "gui" / "styles.qss")
+    for p in candidates:
+        try:
+            if p.exists():
+                return p.read_text(encoding="utf-8")
+        except OSError:
+            continue
+    return ""
 
 
 class SentinelFaceApp(QMainWindow):
@@ -37,6 +66,7 @@ class SentinelFaceApp(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"{config.APP_NAME} — Security Monitor")
         self.resize(1024, 720)
+        self.setStyleSheet(load_stylesheet())
         self._setup_system_tray()
         self._setup_menus()
         self._setup_ui()
@@ -51,9 +81,11 @@ class SentinelFaceApp(QMainWindow):
     # ---------------------------------------------------------------- tray
     def _setup_system_tray(self):
         self.tray = QSystemTrayIcon(self)
-        tray_icon = QIcon.fromTheme("security-high") or QIcon()
-        self.tray.setIcon(QIcon(":icons/security.png")) if hasattr(self, '_icons_loaded') else None
-        # we use a simple default; set text
+        icon_path = Path(__file__).resolve().parent / "icon.ico"
+        if icon_path.exists():
+            self.tray.setIcon(QIcon(str(icon_path)))
+        else:
+            self.tray.setIcon(QIcon.fromTheme("security-high"))
         self.tray.setToolTip(f"{config.APP_NAME} — Monitor idle")
         # menu
         show_act = QAction("Show", self, triggered=self.show)

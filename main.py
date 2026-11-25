@@ -21,6 +21,7 @@ if str(PROJECT_DIR / "gui") not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR / "gui"))
 
 from gui.main_window import SentinelFaceApp
+from gui.monitor_thread import MonitorThread
 import guard
 
 
@@ -32,7 +33,9 @@ def run_gui():
     app = QApplication.instance()
     if app is None:
         app = QApplication(sys.argv)
-    app.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    # Note: Qt6 enables high-DPI scaling by default; the PyQt5-era
+    # AA_EnableHighDpiScaling attribute no longer exists in PyQt6 and would
+    # raise AttributeError, so nothing is set here.
     window = SentinelFaceApp()
     window.show()
     window._refresh_status_style("inactive")
@@ -50,7 +53,7 @@ def run_monitor():
     app = QApplication.instance()
     if app is None:
         app = QApplication(sys.argv)
-    app.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    # Qt6 enables high-DPI scaling by default (see run_gui note).
 
     win = SentinelFaceApp()
     win._start_monitor()

@@ -19,7 +19,10 @@ from PyQt6.QtWidgets import (
 
 import config
 import enroll
-from . import enrollment_wizard
+try:
+    from gui import enrollment_wizard
+except ImportError:  # frozen (PyInstaller) onefile builds
+    import enrollment_wizard
 
 
 class FaceManager(QWidget):
@@ -59,6 +62,9 @@ class FaceManager(QWidget):
         self.btnRemove = QPushButton("Remove Selected")
         self.btnRemove.setProperty("class", "danger")
         self.btnRemove.clicked.connect(self.remove_selected)
+        self.btnRemoveAll = QPushButton("Remove All")
+        self.btnRemoveAll.setProperty("class", "danger")
+        self.btnRemoveAll.clicked.connect(self.remove_all_faces)
         self.btnRefresh = QPushButton("Refresh")
         self.btnRefresh.setProperty("class", "ghost")
         self.btnRefresh.clicked.connect(self.refresh)
@@ -66,6 +72,7 @@ class FaceManager(QWidget):
         btnRow.addWidget(self.btnRefresh)
         btnRow.addStretch(1)
         btnRow.addWidget(self.btnRemove)
+        btnRow.addWidget(self.btnRemoveAll)
         lay.addLayout(btnRow)
 
         self.lblStatus = QLabel("")
@@ -75,16 +82,24 @@ class FaceManager(QWidget):
     def refresh(self):
         """Refresh the widget display from owner.npz.
 
-        Fixes the latent indexing bug: names is stored as a per-sample array,
-        so we derive display names by unique person id rather than using pid
-        as a direct index into the names array.
+        Derives display names by unique person id (names is stored as a
+        per-sample array, so using pid as a direct index is incorrect when
+        person ids are not sequential 0..N-1).
         """
         self.list.clear()
-        data = enroll.load_owner()
+        try:
+            data = enroll.load_owner()
+        except Exception as e:
+            data = None
+            QMessageBox.critical(self, "Load error",
+                                 f"Could not read enrollment data: {e}")
         self._data = data
         if data is None:
-            self.lblStatus.setText("No faces enrolled yet.")
+            self.lblStatus.setText(
+                "No faces enrolled yet. Add faces to let the monitor "
+                "ignore them.")
             self.btnRemove.setEnabled(False)
+            self.btnRemoveAll.setEnabled(False)
             return
         embeddings = data["embeddings"]
         people = np.asarray(data["people"])
@@ -119,18 +134,28 @@ class FaceManager(QWidget):
                     Qt.TransformationMode.SmoothTransformation)
                 item.setIcon(pix)
             self.list.addItem(item)
+        total_samples = int(len(embeddings))
         self.lblStatus.setText(
             f"{len(unique_ids)} face(s) enrolled — "
+            f"{total_samples} samples total — "
             f"threshold {float(data['threshold']):.3f}"
         )
         self.btnRemove.setEnabled(len(unique_ids) > 0)
+        self.btnRemoveAll.setEnabled(len(unique_ids) > 0)
 
     def add_face(self):
-        """Open enrollment wizard for a new person, merging with existing."""
-        data = enroll.load_owner()
+        """Open the enrollment wizard for new people, merging with existing."""
+        try:
+            data = enroll.load_owner()
+        except Exception as e:
+            QMessageBox.critical(self, "Load error",
+                                 f"Could not read enrollment data: {e}")
+            data = None
         dlg = enrollment_wizard.EnrollmentWizard(self, merge_with=data)
         if dlg.exec():
             # After enrollment, refresh from persistence
+            self.refresh()
+        else:
             self.refresh()
 
     def remove_selected(self):
@@ -204,4 +229,31 @@ class FaceManager(QWidget):
             selected_thumb.unlink()
 
         enroll._write_owner(new_emb, new_people, names=new_names)
+        self.refresh()
+
+    def remove_all_faces(self):
+        """Remove every enrolled face after a confirmation."""
+        data = enroll.load_owner()
+        if data is None:
+            return
+        count = len(np.unique(np.asarray(data["people"])))
+        reply = QMessageBox.question(
+            self, "Remove all faces",
+            f"Remove all {count} enrolled face(s)? This cannot be undone. "
+            "Anyone not enrolled will start triggering recordings.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            # Delete thumbnails too; embeddings are cleared by saving an
+            # empty set.  Re-enroll later with the "Add New Face" button.
+            for thumb in config.FACES_DIR.glob("person_*.png"):
+                thumb.unlink(missing_ok=True)
+            empty = np.zeros((0, data["embeddings"].shape[1]),
+                             dtype="float32")
+            enroll._write_owner(
+                empty, np.zeros((0,), dtype=np.int16), names=None)
+        except Exception as e:
+            QMessageBox.critical(self, "Remove all failed", str(e))
         self.refresh()
