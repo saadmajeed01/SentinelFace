@@ -24,9 +24,14 @@ import cv2
 import numpy as np
 
 import guard
+import enroll
 
 APP_DIR = guard.APP_DIR
 FROZEN = getattr(sys, "frozen", False)
+
+# System Python (Microsoft Store) - has camera consent via package identity
+SYSTEM_PYTHONW = Path(r"C:\Users\Saad\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0\pythonw.exe")
+
 MODEL_URLS = {
     guard.YUNET_NAME:
         "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/"
@@ -123,24 +128,25 @@ def stop_monitor():
 
 
 def start_monitor():
-    if FROZEN:
-        cmd = [str(Path(sys.executable)), "monitor"]
+    # Always use system pythonw.exe (has camera consent via Store package identity)
+    if SYSTEM_PYTHONW.exists():
+        runner = str(SYSTEM_PYTHONW)
     else:
-        pyw = Path(sys.executable).with_name("pythonw.exe")
-        runner = str(pyw if pyw.exists() else Path(sys.executable))
-        cmd = [runner, str(Path(guard.__file__)), "--no-preview"]
+        # fallback to bundled exe's pythonw (won't have camera consent)
+        runner = str(Path(sys.executable).with_name("pythonw.exe"))
+    cmd = [runner, str(Path(guard.__file__).resolve()), "--no-preview"]
     return subprocess.Popen(cmd, cwd=str(APP_DIR))
 
 
 def create_shortcut():
-    """Startup-folder shortcut that launches the monitor at every login."""
-    if FROZEN:
-        target = str(Path(sys.executable))
-        arguments = "monitor"
+    """Startup-folder shortcut that launches the monitor at every login.
+    Uses system pythonw.exe (Store package) which has camera consent.
+    """
+    if SYSTEM_PYTHONW.exists():
+        target = str(SYSTEM_PYTHONW)
     else:
-        pyw = Path(sys.executable).with_name("pythonw.exe")
-        target = str(pyw if pyw.exists() else Path(sys.executable))
-        arguments = f'"{Path(guard.__file__).resolve()}" --no-preview'
+        target = str(Path(sys.executable))
+    arguments = f'"{Path(guard.__file__).resolve()}" --no-preview'
 
     ps1 = APP_DIR / "_mkshortcut.ps1"
     ps1.write_text(
@@ -199,6 +205,54 @@ def choose_people():
             return None
 
 
+def choose_existing_menu():
+    """Fullscreen key menu shown when an enrollment already exists.
+
+    Returns 'keep', 'retrain', 'add', or None (cancel).
+    """
+    while True:
+        frame = np.zeros((470, 760, 3), np.uint8)
+        lines = [
+            ("LAPTOP GUARD SETUP", 60, 1.0, (0, 255, 255), 3),
+            ("faces are already enrolled", 120, 0.75, (255, 255, 255), 2),
+            ("what would you like to do?", 160, 0.6, (180, 180, 180), 1),
+            ("   [ 1 ]   keep using them (no retraining)", 240, 0.7,
+             (0, 255, 0), 2),
+            ("   [ 2 ]   retrain (replace every face)", 290, 0.7,
+             (0, 255, 0), 2),
+            ("   [ 3 ]   add new faces (keep existing)", 340, 0.7,
+             (0, 255, 0), 2),
+            ("   [ ESC ] cancel", 435, 0.65, (150, 150, 150), 2),
+        ]
+        for text, y, scale, color, thick in lines:
+            cv2.putText(frame, text, (30, y), cv2.FONT_HERSHEY_SIMPLEX,
+                        scale, color, thick, cv2.LINE_AA)
+        cv2.imshow("Laptop Guard setup", frame)
+        key = cv2.waitKey(30) & 0xFF
+        if key == ord("1"):
+            cv2.destroyWindow("Laptop Guard setup")
+            return "keep"
+        if key == ord("2"):
+            cv2.destroyWindow("Laptop Guard setup")
+            return "retrain"
+        if key == ord("3"):
+            cv2.destroyWindow("Laptop Guard setup")
+            return "add"
+        if key in (ord("q"), 27):
+            cv2.destroyWindow("Laptop Guard setup")
+            return None
+
+
+def _summary_from(existing):
+    """Build a show_result()-compatible summary from load_owner() data."""
+    return {
+        "people": int(len(np.unique(existing["people"]))),
+        "samples": int(len(existing["embeddings"])),
+        "threshold": float(existing["threshold"]),
+        "path": str(guard.OWNER_PATH),
+    }
+
+
 def show_result(summary):
     frame = np.zeros((400, 760, 3), np.uint8)
     lines = [
@@ -227,32 +281,36 @@ def setup():
     if not ensure_models():
         print("[setup] models unavailable - cannot continue")
         return 1
-    try:
-        guard._init_detectors()          # (re)load now that models exist
-    except RuntimeError as e:
-        print(f"[setup] camera error: {e}")
-        print("[setup] Fix: Settings > Privacy & security > Camera > "
-              "\"Let desktop apps access your camera\" = ON")
-        return 1
+    guard._init_detectors()              # (re)load now that models exist
 
-    people = choose_people()
-    if people is None:
-        print("[setup] cancelled")
-        return 0
+    existing = enroll.load_owner()
+    mode = "fresh"
+    if existing is not None:
+        mode = choose_existing_menu()
+        if mode is None:
+            print("[setup] cancelled")
+            return 0
 
-    print(f"[setup] enrolling {people} face(s)...")
-    stop_monitor()
+    if mode == "keep":
+        summary = _summary_from(existing)
+    else:
+        people = choose_people()
+        if people is None:
+            print("[setup] cancelled")
+            return 0
+        print(f"[setup] enrolling {people} face(s)...")
+        stop_monitor()
+        merge = existing if mode == "add" else None
+        summary = _enroll(people, merge)
+        if summary is None:
+            print("[setup] enrollment aborted - restarting previous monitor")
+            start_monitor()
+            return 1
+        # Re-initialize detectors with new owner.npz (new threshold/embeddings)
+        guard._init_detectors()
 
-    import enroll
-    summary = enroll.run_wizard(people)
-    if summary is None:
-        print("[setup] enrollment aborted - restarting previous monitor")
-        start_monitor()
-        return 1
-
-    # Re-initialize detectors with new owner.npz (new threshold/embeddings)
-    guard._init_detectors()
-
+    if mode == "keep":
+        stop_monitor()
     create_shortcut()
     start_monitor()
     print(f"[setup] done: {summary}")
@@ -261,7 +319,47 @@ def setup():
     return 0
 
 
+def _enroll(people, merge):
+    """Enroll in-process; if the camera is blocked for this process, retry
+    via the system Python (which has camera consent through its package
+    identity). Returns a summary dict, or None on failure/abort."""
+    try:
+        return enroll.run_wizard(people, merge_with=merge)
+    except RuntimeError as e:
+        print(f"[setup] camera error: {e}")
+        if SYSTEM_PYTHONW.exists():
+            print("[setup] enrolling via system Python instead...")
+            return _enroll_via_system_python(people, merge)
+        print("[setup] Fix: Settings > Privacy & security > Camera > "
+              "\"Let desktop apps access your camera\" = ON, then log out/in")
+        return None
+
+
+def _enroll_via_system_python(people, merge):
+    """Run enroll.py via system pythonw.exe (has camera consent)."""
+    cmd = [str(SYSTEM_PYTHONW), str(Path(enroll.__file__).resolve()),
+           f"--people={people}"]
+    if merge is not None:
+        cmd.append("--merge")
+    print(f"[setup] launching: {' '.join(cmd)}")
+    result = subprocess.run(cmd, cwd=str(APP_DIR))
+    if result.returncode != 0:
+        print("[setup] enrollment failed or aborted")
+        return None
+    saved = enroll.load_owner()
+    return _summary_from(saved) if saved else None
+
+
 def monitor(extra_args):
+    # When frozen, delegate to system pythonw.exe for camera consent
+    if FROZEN and SYSTEM_PYTHONW.exists():
+        cmd = [str(SYSTEM_PYTHONW), str(Path(guard.__file__).resolve()), "--no-preview"] + extra_args
+        print(f"[main] delegating to system pythonw: {' '.join(cmd)}")
+        proc = subprocess.Popen(cmd, cwd=str(APP_DIR))
+        ret = proc.wait()
+        print(f"[main] system pythonw exited with code {ret}")
+        return ret
+    # Non-frozen or fallback: run in-process
     if guard.FACE_DET is None and ensure_models():
         guard._init_detectors()
     return guard.main(["--no-preview"] + extra_args)

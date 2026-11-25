@@ -155,14 +155,8 @@ def _collect_person(cap, person_no, total):
     return feats
 
 
-def _save(feats, people):
-    """Persist embeddings with a per-person-calibrated threshold (lenient)."""
-    emb = np.stack(feats)
-    norms = np.linalg.norm(emb, axis=1, keepdims=True)
-    norms[norms == 0] = 1.0
-    unit = emb / norms
-    people = np.asarray(people, dtype=np.int16)
-
+def _compute_threshold(unit, people):
+    """Per-person-calibrated match threshold (lenient)."""
     group_mins = []
     for pid in np.unique(people):
         g = unit[people == pid]
@@ -173,23 +167,56 @@ def _save(feats, people):
         group_mins.append(float(off.min()))
     base = min(group_mins) if group_mins else 1.0
     # More lenient: lower floor (0.25), smaller margin (0.03), lower ceiling (0.42)
-    threshold = float(np.clip(base - 0.03, 0.25, 0.42))
+    return float(np.clip(base - 0.03, 0.25, 0.42))
 
+
+def _write_owner(emb, people):
+    """Persist embeddings + threshold to guard.OWNER_PATH."""
+    emb = np.asarray(emb, dtype="float32")
+    people = np.asarray(people, dtype=np.int16)
+    norms = np.linalg.norm(emb, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    threshold = _compute_threshold(emb / norms, people)
     np.savez(guard.OWNER_PATH,
-             embeddings=emb.astype("float32"),
+             embeddings=emb,
              threshold=np.float32(threshold),
              people=people,
              created=np.str_(time.strftime("%Y-%m-%dT%H:%M:%S")))
     return {
         "people": int(len(np.unique(people))),
-        "samples": len(feats),
+        "samples": int(len(emb)),
         "threshold": threshold,
         "path": str(guard.OWNER_PATH),
     }
 
 
-def run_wizard(num_people=1, camera_index=0):
-    """Enroll num_people faces. Returns a summary dict, or None if aborted."""
+def load_owner():
+    """Load the persisted enrollment, or None when absent/unreadable."""
+    if not guard.OWNER_PATH.exists():
+        return None
+    try:
+        data = np.load(guard.OWNER_PATH)
+        return {
+            "embeddings": np.asarray(data["embeddings"], dtype="float32"),
+            "people": np.asarray(data["people"]),
+            "threshold": float(data["threshold"]),
+        }
+    except Exception as e:
+        logging.error("failed to load owner.npz: %s", e)
+        return None
+
+
+def _save(feats, people):
+    """Persist a freshly collected set of embeddings."""
+    return _write_owner(np.stack(feats), np.asarray(people))
+
+
+def run_wizard(num_people=1, camera_index=0, merge_with=None):
+    """Enroll num_people faces. Returns a summary dict, or None if aborted.
+
+    When merge_with (a dict from load_owner()) is given, the new embeddings
+    are appended to the existing enrollment instead of replacing it.
+    """
     if guard.FACE_DET is None or guard.FACE_REC is None:
         print("face models missing - run setup first")
         logging.error("enrollment aborted: face models missing")
@@ -242,9 +269,24 @@ def run_wizard(num_people=1, camera_index=0):
         logging.warning("enrollment aborted by user")
         return None
 
-    summary = _save(all_feats, all_people)
-    print(f"saved {summary['samples']} samples for {summary['people']} face(s) "
-          f"-> {summary['path']} (threshold {summary['threshold']:.3f})")
+    if merge_with is not None:
+        base_emb = merge_with["embeddings"]
+        base_people = np.asarray(merge_with["people"], dtype=np.int16)
+        offset = int(base_people.max()) + 1 if len(base_people) else 0
+        new_people = np.asarray(all_people, dtype=np.int16) + offset
+        emb = np.concatenate([base_emb, np.stack(all_feats)], axis=0)
+        people = np.concatenate([base_people, new_people])
+        summary = _write_owner(emb, people)
+        summary["merged_from"] = int(len(base_emb))
+        print(f"merged {summary['merged_from']} existing + "
+              f"{summary['samples'] - summary['merged_from']} new samples "
+              f"for {summary['people']} face(s) -> {summary['path']} "
+              f"(threshold {summary['threshold']:.3f})")
+    else:
+        summary = _save(all_feats, all_people)
+        print(f"saved {summary['samples']} samples for {summary['people']} "
+              f"face(s) -> {summary['path']} "
+              f"(threshold {summary['threshold']:.3f})")
     logging.info("enrollment saved: %d faces, %d samples, threshold %.3f",
                  summary["people"], summary["samples"], summary["threshold"])
     return summary
@@ -255,8 +297,11 @@ def main():
     ap.add_argument("--people", type=int, default=1, choices=(1, 2, 3, 4),
                     help="how many faces to enroll")
     ap.add_argument("--camera", type=int, default=0)
+    ap.add_argument("--merge", action="store_true",
+                    help="append to any existing enrollment instead of replacing it")
     args = ap.parse_args()
-    summary = run_wizard(args.people, args.camera)
+    merge = load_owner() if args.merge else None
+    summary = run_wizard(args.people, args.camera, merge_with=merge)
     return 0 if summary else 1
 
 

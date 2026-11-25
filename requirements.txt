@@ -1,6 +1,8 @@
 opencv-python==4.14.0.94
 mss>=9.0.1
 numpy>=1.26
+sounddevice>=0.4.6      # microphone audio capture
+imageio-ffmpeg>=0.5     # bundled ffmpeg -> mux A/V into MP4
 
 # only needed to build the .exe:
 # pyinstaller>=6.0

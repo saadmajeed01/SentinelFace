@@ -17,8 +17,10 @@ import argparse
 import datetime as dt
 import logging
 import os
+import subprocess
 import sys
 import time
+import wave
 from pathlib import Path
 
 import cv2
@@ -51,6 +53,7 @@ CAM_FPS = 20                # camera video framerate
 SCR_FPS = 10                # screen video framerate
 SCREEN_SIZE = (1280, 720)   # recorded screen resolution (width, height)
 MAX_BAD_READS = 50          # give up on a camera that stops delivering frames
+AUDIO_MAX_SECONDS = 900     # cap the in-memory audio buffer (15 min)
 
 
 def beep():
@@ -178,8 +181,94 @@ def idle_placeholder():
     return frame
 
 
+class AudioRecorder:
+    """Captures microphone audio in parallel with video using sounddevice.
+
+    The PortAudio callback appends 16-bit PCM blocks as they arrive, so the
+    resulting WAV duration matches wall-clock time (real-time audio).
+    """
+
+    def __init__(self):
+        self.stream = None
+        self.blocks = []
+        self.samplerate = 0
+        self.channels = 1
+        self.ok = False
+        self._frames = 0
+        self._capped = False
+
+    def start(self):
+        try:
+            import sounddevice as sd
+
+            dev = sd.default.device
+            try:
+                inp = dev[0]                 # _InputOutputPair is indexable
+            except Exception:
+                inp = dev
+            if inp is None or int(inp) < 0:
+                raise RuntimeError("no default microphone")
+            info = sd.query_devices(int(inp))
+            rate = int(round(info.get("default_samplerate") or 44100))
+            max_ch = int(info.get("max_input_channels") or 1) or 1
+            self.samplerate = rate
+            self.channels = 1 if max_ch < 2 else 2
+
+            def callback(indata, frames, _time, status):
+                if status:
+                    logging.warning("audio status: %s", status)
+                if self._frames >= self.samplerate * AUDIO_MAX_SECONDS:
+                    if not self._capped:
+                        self._capped = True
+                        logging.warning("audio buffer cap reached (%ss)",
+                                        AUDIO_MAX_SECONDS)
+                    return
+                pcm = (np.clip(indata, -1.0, 1.0) * 32767.0).astype(np.int16)
+                self.blocks.append(pcm)
+                self._frames += frames
+
+            self.stream = sd.InputStream(samplerate=rate, channels=self.channels,
+                                         dtype="float32", callback=callback)
+            self.stream.start()
+            self.ok = True
+            logging.info("audio capture started (%d Hz, %d ch)", rate,
+                         self.channels)
+        except Exception as e:
+            self.ok = False
+            logging.warning("audio capture unavailable: %s", e)
+            print(f"[guard] audio disabled: {e}")
+
+    def finish(self, session_dir, stamp):
+        """Stop capture and write a 16-bit WAV. Returns the Path or None."""
+        if not self.ok:
+            return None
+        try:
+            self.stream.stop()
+            self.stream.close()
+        except Exception:
+            pass
+        self.stream = None
+        if not self.blocks:
+            return None
+        pcm = np.concatenate(self.blocks, axis=0)   # (n,) mono or (n, ch)
+        self.blocks = []
+        path = session_dir / f"audio_{stamp}.wav"
+        try:
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(self.channels)
+                w.setsampwidth(2)
+                w.setframerate(self.samplerate)
+                w.writeframes(np.ascontiguousarray(pcm).tobytes())
+            return path
+        except Exception as e:
+            logging.error("failed to write audio wav: %s", e)
+            return None
+
+
 class Recorder:
-    """Writes timestamped camera + screen AVI pairs into session folders."""
+    """Writes timestamped camera + screen AVI pairs (and mic audio) into
+    session folders, paced so the files play back in real time, then muxes
+    audio + video into MP4 (H.264 + AAC) when ffmpeg is available."""
 
     def __init__(self, root):
         self.root = root
@@ -188,44 +277,68 @@ class Recorder:
         self.scr_writer = None
         self.cam_size = None
         self.started = 0.0
-        self.segment_start = 0.0
+        self.stamp = None
+        self.cam_path = None
+        self.scr_path = None
+        self._t0 = 0.0
+        self._cam_n = [0]
+        self._scr_n = [0]
+        self._audio = None
 
     @property
     def active(self):
         return self.cam_writer is not None
 
     def _open_segment(self):
-        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
         self.session_dir.mkdir(parents=True, exist_ok=True)
         fourcc = cv2.VideoWriter_fourcc(*"MJPG")
-        cam_path = self.session_dir / f"camera_{stamp}.avi"
-        scr_path = self.session_dir / f"screen_{stamp}.avi"
-        self.cam_writer = cv2.VideoWriter(str(cam_path), fourcc, CAM_FPS, self.cam_size)
-        self.scr_writer = cv2.VideoWriter(str(scr_path), fourcc, SCR_FPS, SCREEN_SIZE)
-        self.segment_start = time.time()
-        print(f"[guard] REC -> {cam_path}")
-        print(f"[guard] REC -> {scr_path}")
+        self.cam_path = self.session_dir / f"camera_{self.stamp}.avi"
+        self.scr_path = self.session_dir / f"screen_{self.stamp}.avi"
+        self.cam_writer = cv2.VideoWriter(str(self.cam_path), fourcc, CAM_FPS,
+                                          self.cam_size)
+        self.scr_writer = cv2.VideoWriter(str(self.scr_path), fourcc, SCR_FPS,
+                                          SCREEN_SIZE)
+        self._t0 = time.monotonic()
+        self._cam_n = [0]
+        self._scr_n = [0]
+        print(f"[guard] REC -> {self.cam_path}")
+        print(f"[guard] REC -> {self.scr_path}")
+        print(f"[guard] audio {'ON (%d Hz)' % self._audio.samplerate if self._audio.ok else 'OFF'}")
 
     def start(self, cam_frame):
         h, w = cam_frame.shape[:2]
         self.cam_size = (w, h)
-        self.session_dir = self.root / dt.datetime.now().strftime("session_%Y%m%d_%H%M%S")
+        self.session_dir = self.root / dt.datetime.now().strftime(
+            "session_%Y%m%d_%H%M%S")
+        # Open the microphone first so audio and video timelines start
+        # together (the device open can take a moment).
+        self._audio = AudioRecorder()
+        self._audio.start()
         self.started = time.time()
         self._open_segment()
 
-    def _maybe_rotate(self):
-        # Disabled: single continuous file until owner returns (SEGMENT_SECONDS = 24h)
-        pass
+    def _emit(self, writer, frame, fps, state):
+        """Write frames on a fixed monotonic schedule so the frame count
+        equals wall-clock * fps (real-time playback). If the capture loop
+        falls behind, duplicate the current frame to stay on schedule."""
+        now = time.monotonic()
+        target = int((now - self._t0) * fps)
+        n = target - state[0]
+        if n <= 0:
+            return
+        n = min(n, fps * 2)          # bound a single catch-up burst
+        for _ in range(n):
+            writer.write(frame)
+        state[0] += n
 
     def write_cam(self, cam_frame):
-        self._maybe_rotate()
         if (cam_frame.shape[1], cam_frame.shape[0]) != self.cam_size:
             cam_frame = cv2.resize(cam_frame, self.cam_size)
-        self.cam_writer.write(cam_frame)
+        self._emit(self.cam_writer, cam_frame, CAM_FPS, self._cam_n)
 
     def write_screen(self, screen_frame):
-        self._maybe_rotate()
-        self.scr_writer.write(screen_frame)
+        self._emit(self.scr_writer, screen_frame, SCR_FPS, self._scr_n)
 
     def _close(self):
         for w in (self.cam_writer, self.scr_writer):
@@ -234,11 +347,50 @@ class Recorder:
         self.cam_writer = None
         self.scr_writer = None
 
+    def _mux(self, wav_path):
+        """Remux each AVI + the WAV into an MP4 with H.264 video and AAC
+        audio. Keeps the AVI (+WAV) whenever ffmpeg or audio is missing."""
+        if wav_path is None:
+            return
+        try:
+            import imageio_ffmpeg
+            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception as e:
+            logging.warning("ffmpeg unavailable, keeping AVI+WAV: %s", e)
+            return
+        all_ok = True
+        for src in (self.cam_path, self.scr_path):
+            if src is None or not src.exists():
+                continue
+            dst = src.with_suffix(".mp4")
+            cmd = [ffmpeg, "-y", "-i", str(src), "-i", str(wav_path),
+                   "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
+                   "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+                   "-shortest", "-movflags", "+faststart", str(dst)]
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True)
+                if r.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
+                    src.unlink(missing_ok=True)
+                    print(f"[guard] A/V -> {dst}")
+                else:
+                    all_ok = False
+                    logging.error("mux failed for %s: %s", src,
+                                  (r.stderr or "")[-500:])
+            except Exception as e:
+                all_ok = False
+                logging.error("mux error for %s: %s", src, e)
+        if all_ok:
+            wav_path.unlink(missing_ok=True)
+
     def stop(self):
         if not self.active:
             return
         dur = time.time() - self.started
+        wav = None
+        if self._audio is not None:
+            wav = self._audio.finish(self.session_dir, self.stamp)
         self._close()
+        self._mux(wav)
         print(f"[guard] STOP ({dur:.1f}s) -> {self.session_dir}")
 
 
@@ -359,8 +511,6 @@ def record_session(cap, first_frame, rec, sct, monitor, args, t0):
     if not args.no_beep:
         beep()
     last_seen = time.time()
-    last_cam_write = 0.0
-    last_scr_write = 0.0
     bad_reads = 0
 
     while True:
@@ -393,17 +543,13 @@ def record_session(cap, first_frame, rec, sct, monitor, args, t0):
         for (x, y, w, h) in owners:
             cv2.rectangle(annotated, (x, y), (x + w, y + h), (255, 255, 0), 2)
 
-        if now - last_cam_write >= 1.0 / CAM_FPS:
-            rec.write_cam(annotated)
-            last_cam_write = now
-        if now - last_scr_write >= 1.0 / SCR_FPS:
-            try:
-                screen = grab_screen(sct, monitor)
-            except Exception:
-                screen = np.zeros((SCREEN_SIZE[1], SCREEN_SIZE[0], 3), np.uint8)
-            screen = stamp_overlay(screen, True, False)
-            rec.write_screen(screen)
-            last_scr_write = now
+        rec.write_cam(annotated)
+        try:
+            screen = grab_screen(sct, monitor)
+        except Exception:
+            screen = np.zeros((SCREEN_SIZE[1], SCREEN_SIZE[0], 3), np.uint8)
+        screen = stamp_overlay(screen, True, False)
+        rec.write_screen(screen)
 
         if not args.no_preview:
             cv2.imshow("Laptop Guard (press q to quit)", annotated)
