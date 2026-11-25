@@ -73,9 +73,13 @@ enrolled faces, settings, recordings, snapshots, logs — is stored in
 (Program Files + registry). Windows may also prompt (SmartScreen) the first
 time the *unsigned* installer runs — click **More info → Run anyway**. When
 the app first opens the camera or microphone, Windows may show the standard
-*Privacy & security* consent prompt. If camera access is denied, the
-enrollment wizard shows a clear message with an **Open Settings** button that
-takes you straight to `ms-settings:privacy-webcam`.
+*Privacy & security* consent prompt. The critical toggle is **"Let desktop
+apps access your camera"** — the main Camera and "Let apps access your camera"
+switches being On is *not* enough. If it is off, the app detects it and shows
+a dialog with **Enable Now** (turns it on automatically), **Open Settings**
+(goes straight to `ms-settings:privacy-webcam`), and **Retry**. The dashboard
+also shows a **Fix Camera Access** button whenever the monitor cannot open
+the camera.
 
 ### Option 2 — From source
 

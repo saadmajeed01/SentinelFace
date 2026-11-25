@@ -375,6 +375,14 @@ class PermissionAndAutoStartTests(unittest.TestCase):
         self.assertIn(permissions.camera_state(), ("allowed", "denied", "unknown"))
         self.assertIn(permissions.microphone_state(),
                       ("allowed", "denied", "unknown"))
+        self.assertIn(permissions.desktop_camera_state(),
+                      ("allowed", "denied", "unknown"))
+
+    def test_camera_hint_names_desktop_toggle(self):
+        from gui import permissions
+        hint = permissions.camera_permission_hint()
+        self.assertIn("desktop apps", hint.lower())
+        self.assertIn("camera", hint.lower())
 
     def test_autostart_disable_is_safe(self):
         from gui import autostart

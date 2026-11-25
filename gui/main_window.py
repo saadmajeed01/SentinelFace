@@ -257,7 +257,13 @@ class SentinelFaceApp(QMainWindow):
         self.btnOpen.setProperty("class", "ghost")
         self.btnOpen.setObjectName("actionGhost")
         self.btnOpen.clicked.connect(self._open_recordings)
-        for b in (self.btnStart, self.btnStop, self.btnOpen):
+        self.btnFixCam = QToolButton()
+        self.btnFixCam.setText("Fix Camera Access")
+        self.btnFixCam.setProperty("class", "ghost")
+        self.btnFixCam.setObjectName("actionGhost")
+        self.btnFixCam.clicked.connect(self._fix_camera)
+        self.btnFixCam.hide()
+        for b in (self.btnStart, self.btnStop, self.btnOpen, self.btnFixCam):
             b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
             b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             btnrow.addWidget(b)
@@ -359,6 +365,19 @@ class SentinelFaceApp(QMainWindow):
 
     def _show_dashboard(self):
         self.titleLbl.setText("Dashboard")
+
+    def _fix_camera(self):
+        from gui import camera_dialog, permissions
+        action = camera_dialog.show_camera_error(
+            self,
+            "SentinelFace needs camera access to detect faces.",
+            detail=permissions.camera_permission_hint(),
+            title="Enable camera access")
+        if action in ("enabled", "retry"):
+            self._set_banner("Camera access changed — checking again…")
+            if self._monitor_thread and self._monitor_thread.isRunning():
+                self._stop_monitor()
+            self._start_monitor()
 
     def _open_recordings(self):
         """Open the recordings folder in Windows Explorer."""
@@ -502,8 +521,10 @@ class SentinelFaceApp(QMainWindow):
         elif mapped == "active":
             self._set_banner("Monitor active — watching for unknown faces.")
             self.statusLine.setText("Monitor active — camera samples every 5 s")
+            self.btnFixCam.hide()
         elif mapped == "paused":
             self._set_banner("Camera unavailable — retrying automatically.")
+            self.btnFixCam.show()
 
     def _refresh_status_style(self, state):
         colors = {"active": "#16a34a", "inactive": "#ef4444",
@@ -557,6 +578,7 @@ class SentinelFaceApp(QMainWindow):
         # The banner carries the detail; keep the secondary line distinct.
         self.statusLine.setText(
             "Waiting for a camera — monitoring resumes automatically.")
+        self.btnFixCam.show()
         self.tray.setToolTip(f"{config.APP_NAME} — Camera unavailable")
 
     # ---------------------------------------------------------------- stats

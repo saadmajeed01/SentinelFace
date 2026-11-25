@@ -2,29 +2,33 @@
 
 import os
 import subprocess
-import sys
 
 _CONSENT = (r"Software\Microsoft\Windows\CurrentVersion"
             r"\CapabilityAccessManager\ConsentStore")
 
 
-def _consent_state(capability):
-    """Return 'allowed', 'denied' or 'unknown' for a Windows capability."""
+def _read(capability, sub="", hive=None):
+    """Read the Value of a Consent Store key, or None when absent."""
     try:
         import winreg
-        results = []
-        for sub in (capability, capability + r"\NonPackaged"):
-            try:
-                key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                                     _CONSENT + "\\" + sub)
-                value, _ = winreg.QueryValueEx(key, "Value")
-                winreg.CloseKey(key)
-                results.append(str(value).lower())
-            except OSError:
-                continue
-        if any(v == "deny" for v in results):
+        root = hive if hive is not None else winreg.HKEY_CURRENT_USER
+        key = winreg.OpenKey(root, _CONSENT + "\\" + capability +
+                             (("\\" + sub) if sub else ""))
+        value, _ = winreg.QueryValueEx(key, "Value")
+        winreg.CloseKey(key)
+        return str(value).lower()
+    except Exception:
+        return None
+
+
+def _consent_state(capability):
+    try:
+        import winreg
+        values = [_read(capability), _read(capability, "NonPackaged"),
+                  _read(capability, hive=winreg.HKEY_LOCAL_MACHINE)]
+        if any(v == "deny" for v in values if v):
             return "denied"
-        if "allow" in results:
+        if any(v == "allow" for v in values if v):
             return "allowed"
     except Exception:
         pass
@@ -37,6 +41,39 @@ def camera_state():
 
 def microphone_state():
     return _consent_state("microphone")
+
+
+def desktop_camera_state():
+    """State of the crucial 'Let desktop apps access your camera' toggle."""
+    try:
+        import winreg
+        vals = [_read("webcam", "NonPackaged"),
+                _read("webcam", "NonPackaged",
+                      hive=winreg.HKEY_LOCAL_MACHINE)]
+        if any(v == "deny" for v in vals if v):
+            return "denied"
+        if "allow" in [v for v in vals if v]:
+            return "allowed"
+    except Exception:
+        pass
+    return "unknown"
+
+
+def enable_desktop_camera():
+    """Turn on the Windows desktop-apps camera toggle for this user.
+
+    Returns (ok, message). Does not touch the device-wide HKLM setting.
+    """
+    try:
+        import winreg
+        key = _CONSENT + r"\webcam\NonPackaged"
+        winreg.CreateKey(winreg.HKEY_CURRENT_USER, key)
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0,
+                            winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, "Value", 0, winreg.REG_SZ, "Allow")
+        return True, "Windows now allows desktop apps to use the camera."
+    except Exception as e:
+        return False, f"Could not change the Windows setting: {e}"
 
 
 def _open(uri):
@@ -60,12 +97,20 @@ def open_microphone_settings():
 
 
 def camera_permission_hint():
-    """Short guidance tailored to the detected Windows setting."""
-    state = camera_state()
+    """Explain the exact Windows toggle, regardless of other 'On' switches."""
+    state = desktop_camera_state()
     if state == "denied":
-        return ("Camera access is turned OFF for desktop apps. "
-                "Open Windows Settings → Privacy & security → Camera and "
-                "turn on 'Let desktop apps access your camera'.")
-    return ("Enable Settings → Privacy & security → Camera → "
-            "'Let desktop apps access your camera', make sure no other app "
-            "is using the camera, then try again.")
+        return ("IMPORTANT: 'Let desktop apps access your camera' is OFF in "
+                "Windows Settings. The other camera toggles being On is not "
+                "enough. Scroll down in Settings → Privacy & security → "
+                "Camera and turn that specific toggle ON, then try again. "
+                "You can also press 'Enable Now' to turn it on automatically.")
+    if state == "unknown":
+        return ("Check Settings → Privacy & security → Camera: scroll all "
+                "the way down and turn ON 'Let desktop apps access your "
+                "camera'. Camera access and 'Let apps access your camera' "
+                "being On is not sufficient. Close other apps using the "
+                "camera, then try again.")
+    return ("Windows allows desktop apps to use the camera. If no camera is "
+            "found, connect a webcam, enable it in Device Manager, or close "
+            "other apps that may be using it, then try again.")

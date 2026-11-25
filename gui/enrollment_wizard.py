@@ -291,7 +291,7 @@ class EnrollmentWizard(QDialog):
                 from gui import camera_dialog, permissions
                 action = camera_dialog.show_camera_error(
                     self, str(e), detail=permissions.camera_permission_hint())
-                if action == "retry":
+                if action in ("retry", "enabled"):
                     continue
                 self._camera_error(str(e))
                 return
