@@ -28,9 +28,9 @@ records **video + audio together** in real time:
 
 The easiest path:
 
-1. Download the installer `SentinelFace_Setup.exe` (202 MB, unsigned — see
-   [Troubleshooting](#troubleshooting)) from the **Releases** page of
-   [saadmajeed01/LaptopGuard](https://github.com/saadmajeed01/LaptopGuard).
+1. Download the installer from the
+   [SentinelFace-2.0 release page](https://github.com/saadmajeed01/LaptopGuard/releases/tag/SentinelFace-2.0)
+   (`SentinelFace_Setup.exe`, ~202 MB, unsigned — see [Troubleshooting](#troubleshooting)).
 2. Run `SentinelFace_Setup.exe`.
 
    * **No admin needed** for the per-user default (`%LOCALAPPDATA%\SentinelFace`).
