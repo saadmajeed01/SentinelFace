@@ -1,4 +1,4 @@
-# Laptop Guard
+# SentinelFace
 
 A face-aware, duty-cycled security monitor for your own Windows laptop that
 records **video + audio together** in real time:
@@ -16,7 +16,7 @@ records **video + audio together** in real time:
   unrecognized face is in frame (even if a recognized face is also present),
   and *stops only* when the frame holds exclusively recognized faces (or none).
 - **Enrollment persists** — trained faces are stored in
-  `%LOCALAPPDATA%\LaptopGuard\owner.npz` and reused on every later run. The
+  `%LOCALAPPDATA%\SentinelFace\owner.npz` and reused on every later run. The
   wizard offers **keep / retrain / add new faces** instead of forcing a reset.
 - **Auto-start** — a Startup shortcut launches the hidden monitor at every
   login (no window, no console).
@@ -24,9 +24,9 @@ records **video + audio together** in real time:
 ## The .exe
 
 ```
-LaptopGuard.exe            # setup wizard: enroll/keep faces, install
-                           # auto-start, start the monitor
-LaptopGuard.exe monitor    # hidden monitor (what the Startup shortcut runs)
+SentinelFace.exe            # setup wizard: enroll/keep faces, install
+                            # auto-start, start the monitor
+SentinelFace.exe monitor    # hidden monitor (what the Startup shortcut runs)
 ```
 
 On first run the wizard downloads the face models (~38 MB), then walks you
@@ -55,7 +55,7 @@ Models (~38 MB, YuNet + SFace) are downloaded on first run.
 
 ## Files
 
-Everything lives in `%LOCALAPPDATA%\LaptopGuard`:
+Everything lives in `%LOCALAPPDATA%\SentinelFace`:
 
 | Path | Purpose |
 |---|---|
@@ -98,16 +98,16 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 The script installs the dependencies, then runs PyInstaller to produce a
-single self-contained `dist\LaptopGuard.exe` (bundles Python, OpenCV, the
+single self-contained `dist\SentinelFace.exe` (bundles Python, OpenCV, the
 face models, ffmpeg and PortAudio — no installation needed on the target
-machine). Result: `dist\LaptopGuard.exe`.
+machine). Result: `dist\SentinelFace.exe`.
 
 Manual equivalent:
 
 ```powershell
 pip install -r requirements.txt pyinstaller
 $cv2data = python -c "import cv2, os; print(os.path.join(os.path.dirname(cv2.__file__), 'data'))"
-pyinstaller --onefile --noconsole --name LaptopGuard `
+pyinstaller --onefile --noconsole --name SentinelFace `
             --add-data "models;models" `
             --add-data "$cv2data;cv2/data" `
             --collect-all imageio_ffmpeg `

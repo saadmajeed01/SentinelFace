@@ -7,6 +7,8 @@ events, and recording lifecycle. Wraps guard.py primitives (camera open,
 face analysis, Recorder) without touching any GUI widgets.
 """
 
+import cv2
+import datetime as dt
 import os
 import time
 from pathlib import Path
@@ -14,7 +16,7 @@ from pathlib import Path
 from PyQt6.QtCore import QThread, pyqtSignal
 
 import config
-import guard
+import guard  # noqa: F401  (project-root modules, see gui/__init__.py)
 
 
 class MonitorThread(QThread):
@@ -37,6 +39,11 @@ class MonitorThread(QThread):
         self._cap = None
         self._sct = None
         self._monitor = None
+        self._threshold_override = None
+
+    def set_threshold_override(self, threshold):
+        """Override the detection threshold (SFace cosine) while running."""
+        self._threshold_override = threshold
 
     # ---------------------------------------------------------------- control
     def start_monitoring(self, camera_index=0, duration=0.0):
@@ -89,7 +96,7 @@ class MonitorThread(QThread):
                 wait_until = time.time() + config.CYCLE_SECONDS
                 while time.time() < wait_until and self._running and not self._paused:
                     time.sleep(0.1)
-                if config.timed_out(type("A", (), {"duration": self._duration})(), t0):
+                if self._duration > 0 and (time.time() - t0) > self._duration:
                     break
 
                 # ---- SAMPLE: open camera briefly ----
@@ -111,7 +118,8 @@ class MonitorThread(QThread):
                     ok, frame = cap.read()
                     if not ok:
                         break
-                    triggers, owners = guard.analyze(frame)
+                    triggers, owners = guard.analyze(
+                        frame, threshold=self._threshold_override)
                     if triggers:
                         hits += 1
                     if hits >= config.MIN_SAMPLE_HITS:
@@ -157,13 +165,18 @@ class MonitorThread(QThread):
                 bad_reads = 0
 
                 now = time.time()
-                if config.timed_out(type("A", (), {"duration": self._duration})(), t0):
+                if self._duration > 0 and (time.time() - t0) > self._duration:
                     return True
 
-                triggers, owners = guard.analyze(frame)
+                triggers, owners = guard.analyze(
+                    frame, threshold=self._threshold_override)
                 found = bool(triggers)
                 if found:
                     last_seen = now
+                    try:
+                        guard.save_intruder_snapshot(frame)
+                    except Exception as e:
+                        print(f"[monitor] intruder snapshot failed: {e}")
                 if not found and now - last_seen > config.STALE_SECONDS:
                     rec.stop()
                     self.recordingStopped.emit(str(rec.session_dir),

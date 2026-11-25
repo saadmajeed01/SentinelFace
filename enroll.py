@@ -1,5 +1,5 @@
 """
-Guided multi-person face enrollment for Laptop Guard.
+Guided multi-person face enrollment for SentinelFace.
 
 Walks each person through pose + expression checkpoints in front of the
 camera, collects face embeddings, and saves them to guard.OWNER_PATH so
@@ -7,7 +7,7 @@ the monitor ignores every enrolled face.
 
 Dev usage:
     python enroll.py                 # enroll 1 person
-    python enroll.py --people 2      # enroll 2 people back to back
+    python enroll.py --people 3      # enroll 3 people back to back
 
 Keys during enrollment:
     SPACE = skip current step / continue when prompted
@@ -24,7 +24,7 @@ import numpy as np
 
 import guard
 
-WINDOW = "Laptop Guard enrollment"
+WINDOW = "SentinelFace enrollment"
 STEPS = [
     ("FACE FORWARD", "look straight into the camera"),
     ("LOOK LEFT", "turn your head to the left"),
@@ -170,18 +170,30 @@ def _compute_threshold(unit, people):
     return float(np.clip(base - 0.03, 0.25, 0.42))
 
 
-def _write_owner(emb, people):
-    """Persist embeddings + threshold to guard.OWNER_PATH."""
+def _write_owner(emb, people, names=None, threshold=None):
+    """Persist embeddings + threshold to guard.OWNER_PATH.
+
+    names (optional): per-sample display names, parallel to people.
+    threshold (optional): explicit match threshold; when None it is
+    calibrated per person via _compute_threshold().
+    """
     emb = np.asarray(emb, dtype="float32")
     people = np.asarray(people, dtype=np.int16)
     norms = np.linalg.norm(emb, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
-    threshold = _compute_threshold(emb / norms, people)
-    np.savez(guard.OWNER_PATH,
-             embeddings=emb,
-             threshold=np.float32(threshold),
-             people=people,
-             created=np.str_(time.strftime("%Y-%m-%dT%H:%M:%S")))
+    if threshold is None:
+        threshold = _compute_threshold(emb / norms, people)
+    else:
+        threshold = float(threshold)
+    save = {
+        "embeddings": emb,
+        "threshold": np.float32(threshold),
+        "people": people,
+        "created": np.str_(time.strftime("%Y-%m-%dT%H:%M:%S")),
+    }
+    if names is not None:
+        save["names"] = np.asarray(names, dtype=object)
+    np.savez(guard.OWNER_PATH, **save)
     return {
         "people": int(len(np.unique(people))),
         "samples": int(len(emb)),
@@ -195,15 +207,36 @@ def load_owner():
     if not guard.OWNER_PATH.exists():
         return None
     try:
-        data = np.load(guard.OWNER_PATH)
-        return {
+        data = np.load(guard.OWNER_PATH, allow_pickle=True)
+        result = {
             "embeddings": np.asarray(data["embeddings"], dtype="float32"),
             "people": np.asarray(data["people"]),
             "threshold": float(data["threshold"]),
         }
+        if "names" in data:
+            result["names"] = np.asarray(data["names"], dtype=object)
+        return result
     except Exception as e:
         logging.error("failed to load owner.npz: %s", e)
         return None
+
+
+def set_threshold(threshold):
+    """Rewrite owner.npz with a new match threshold (e.g. from settings).
+
+    Returns the updated summary dict, or None when nothing is enrolled.
+    """
+    data = load_owner()
+    if data is None:
+        return None
+    summary = _write_owner(
+        data["embeddings"],
+        data["people"],
+        names=data.get("names"),
+        threshold=threshold,
+    )
+    logging.info("owner threshold updated to %.3f", summary["threshold"])
+    return summary
 
 
 def _save(feats, people):
@@ -293,8 +326,8 @@ def run_wizard(num_people=1, camera_index=0, merge_with=None):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Enroll faces for Laptop Guard")
-    ap.add_argument("--people", type=int, default=1, choices=(1, 2, 3, 4),
+    ap = argparse.ArgumentParser(description="Enroll faces for SentinelFace")
+    ap.add_argument("--people", type=int, default=1, choices=tuple(range(1, 51)),
                     help="how many faces to enroll")
     ap.add_argument("--camera", type=int, default=0)
     ap.add_argument("--merge", action="store_true",

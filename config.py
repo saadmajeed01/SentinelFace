@@ -24,11 +24,15 @@ PID_FILE = APP_DIR / "sentinel.pid"
 MODELS_DIR = APP_DIR / "models"
 OWNER_PATH = APP_DIR / "owner.npz"
 FACES_DIR = APP_DIR / "faces"          # per-person thumbnail crops
+SNAPSHOTS_DIR = APP_DIR / "snapshots"   # intruder snapshots (timestamped frames)
 SHORTCUT_NAME = "SentinelFace.lnk"
 
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
 RECORD_DIR.mkdir(parents=True, exist_ok=True)
 FACES_DIR.mkdir(parents=True, exist_ok=True)
+SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+CAMERA_INDEX = 0
+
 APP_DIR.mkdir(parents=True, exist_ok=True)
 
 # Face models (OpenCV Zoo)

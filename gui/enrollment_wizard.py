@@ -363,7 +363,7 @@ class EnrollmentWizard(QDialog):
         if self.current_person < self.people_count:
             self._show_person_step()
         else:
-            self._save_all()
+            self._save_all(self.merge_with)
 
     def _save_thumbnail(self, person_idx, name):
         if self._last_frame is None or self._face_box is None:
@@ -377,19 +377,59 @@ class EnrollmentWizard(QDialog):
         if crop.size:
             cv2.imwrite(str(config.FACES_DIR / f"person_{person_idx}.png"), crop)
 
-    def _save_all(self):
+    def _save_all(self, merge_with=None):
+        if merge_with is None:
+            merge_with = self.merge_with
         if not self.all_feats:
             QMessageBox.warning(self, "No samples", "No face samples were captured.")
             self.reject()
             return
-        names_flat = []
-        for pid, name in enumerate(self.person_names):
-            count = sum(1 for p in self.all_person_labels if p == pid)
-            names_flat.extend([name] * count)
+
+        # Build new person id mapping when merging: offset existing pids so new persons
+        # start after the highest existing person id.  This prevents id collisions and
+        # ensures thumbnail files stay correctly indexed.
+        offset = 0
+        if merge_with is not None and "people" in merge_with:
+            offset = int(np.max(merge_with["people"])) + 1
+            # Keep existing embeddings / people / names from the merge source
+            existing_feats = merge_with.get("embeddings")
+            existing_people = merge_with.get("people")
+            existing_names = merge_with.get("names")
+        else:
+            existing_feats = None
+            existing_people = None
+            existing_names = None
+
+        # Remap new person labels to start from `offset`
+        remap = {}
+        new_labels = []
+        for pid, lbl in enumerate(self.all_person_labels):
+            if lbl not in remap:
+                remap[lbl] = offset + len(remap)
+            new_labels.append(remap[lbl])
+
+        # Concatenate embeddings: existing (if any) + new
+        if existing_feats is not None and len(existing_feats) > 0:
+            all_feats = np.concatenate([existing_feats, np.stack(self.all_feats)], axis=0)
+        else:
+            all_feats = np.stack(self.all_feats)
+
+        # Concatenate people ids: existing + remapped new
+        if existing_people is not None:
+            all_people = np.concatenate([existing_people, np.asarray(new_labels, dtype=np.int16)], dtype=np.int16)
+        else:
+            all_people = np.asarray(new_labels, dtype=np.int16)
+
+        # Concatenate names: existing + new (with offset-aware naming)
+        if existing_names is not None:
+            all_names = np.concatenate([existing_names, self._build_concat_names(remap, offset)], dtype=object)
+        else:
+            all_names = self._build_concat_names(remap, offset)
+
         summary = enroll._write_owner(
-            np.stack(self.all_feats),
-            np.asarray(self.all_person_labels, dtype=np.int16),
-            names=np.asarray(names_flat, dtype=object),
+            all_feats,
+            all_people,
+            names=all_names,
         )
         QMessageBox.information(
             self, "Enrollment complete",
@@ -397,6 +437,22 @@ class EnrollmentWizard(QDialog):
             f"({summary['samples']} samples, threshold {summary['threshold']:.3f})."
         )
         self.accept()
+
+    def _build_concat_names(self, remap, offset):
+        """Build the full names array when concatenating with existing enrollments.
+
+        For each new person slot we emit the name string; existing persons keep
+        their original names from merge_with."""
+        names = []
+        # existing names come first (already in correct order from merge_with)
+        if len(remap) > 0 and offset > 0:
+            # existing person names are already positioned by their original ids;
+            # we just pass them through.  The caller already concatenated them.
+            pass
+        # new persons: assign names from self.person_names offset-aware
+        for pid, name in enumerate(self.person_names):
+            names.append(name)
+        return np.asarray(names, dtype=object)
 
     def closeEvent(self, event):
         self.timer.stop()

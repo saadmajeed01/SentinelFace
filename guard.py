@@ -1,5 +1,5 @@
 """
-Laptop Guard - duty-cycled, face-aware camera + screen recorder.
+SentinelFace - duty-cycled, face-aware camera + screen recorder.
 
 IDLE: the camera is released (privacy LED off) and re-opened for a brief
 sample every CYCLE_SECONDS. A face matching any enrolled owner never
@@ -7,9 +7,9 @@ triggers recording; an unknown face starts webcam + screen recording to
 timestamped AVI files until STALE_SECONDS pass without one.
 
 Shared by the monitor (guard.py --no-preview), the enrollment wizard
-(enroll.py) and the packaged setup (main.py / LaptopGuard.exe).
+(enroll.py) and the packaged setup (main.py / SentinelFace.exe).
 
-All state lives in %LOCALAPPDATA%\\LaptopGuard, with a legacy fallback
+All state lives in %LOCALAPPDATA%\\SentinelFace, with a legacy fallback
 to ~/SecurityCam for models and owner.npz from older installs.
 """
 
@@ -27,13 +27,15 @@ import cv2
 import mss
 import numpy as np
 
-APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "LaptopGuard"
+APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SentinelFace"
 LEGACY_DIR = Path.home() / "SecurityCam"
 RECORD_DIR = APP_DIR / "Recordings"
 LOG_FILE = APP_DIR / "guard.log"
 PID_FILE = APP_DIR / "guard.pid"
 MODELS_DIR = APP_DIR / "models"
 OWNER_PATH = APP_DIR / "owner.npz"
+SNAPSHOTS_DIR = APP_DIR / "snapshots"   # intruder snapshots (timestamped frames)
+SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
 YUNET_NAME = "face_detection_yunet_2023mar.onnx"
 SFACE_NAME = "face_recognition_sface_2021dec.onnx"
 
@@ -148,7 +150,7 @@ def open_camera(preferred):
     # Settings > Privacy > Camera > "Let desktop apps access your camera" = On
     raise RuntimeError(
         "No working camera found on indexes 0-3.\n"
-        "If running LaptopGuard.exe: enable "
+        "If running SentinelFace.exe: enable "
         "Settings > Privacy & security > Camera > "
         "\"Let desktop apps access your camera\" (toggle ON).\n"
         "Also ensure Camera access for this device is ON.")
@@ -174,7 +176,7 @@ def idle_placeholder():
     """Preview image shown while the camera is released (LED off)."""
     frame = np.zeros((480, 640, 3), np.uint8)
     ts = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    cv2.putText(frame, "Laptop Guard - camera off (idle)", (70, 225),
+    cv2.putText(frame, "SentinelFace - camera off (idle)", (70, 225),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, (180, 180, 180), 2, cv2.LINE_AA)
     cv2.putText(frame, ts, (70, 265), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                 (180, 180, 180), 1, cv2.LINE_AA)
@@ -403,7 +405,15 @@ def owner_score(aligned_face):
     return float((OWNER_EMB @ feat).max())
 
 
-def analyze(frame):
+def save_intruder_snapshot(frame):
+    """Save a timestamped intruder frame under SNAPSHOTS_DIR. Returns path."""
+    stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    path = SNAPSHOTS_DIR / f"intruder_{stamp}.jpg"
+    cv2.imwrite(str(path), frame)
+    return path
+
+
+def analyze(frame, threshold=None):
     """Return (trigger_boxes, owner_boxes).
 
     Enrolled mode: only faces that do NOT match an enrolled owner
@@ -412,8 +422,12 @@ def analyze(frame):
 
     Not enrolled: any face, or - when no face is visible - any body,
     triggers.
+
+    ``threshold`` overrides OWNER_THRESHOLD for this call (e.g. the
+    settings dialog's sensitivity slider); None uses the stored default.
     """
     triggers, owners = [], []
+    thr = OWNER_THRESHOLD if threshold is None else float(threshold)
 
     if FACE_DET is not None:
         # Multi-scale detection: run at native resolution and 1.5x for better
@@ -441,7 +455,7 @@ def analyze(frame):
                 box = tuple(int(v) for v in row[:4])
                 if OWNER_EMB is not None:
                     aligned = FACE_REC.alignCrop(frame, row)
-                    if owner_score(aligned) >= OWNER_THRESHOLD:
+                    if owner_score(aligned) >= thr:
                         owners.append(box)
                         continue
                 triggers.append(box)
@@ -533,6 +547,10 @@ def record_session(cap, first_frame, rec, sct, monitor, args, t0):
         found = bool(triggers)
         if found:
             last_seen = now
+            try:
+                save_intruder_snapshot(frame)
+            except Exception as e:
+                logging.warning("intruder snapshot failed: %s", e)
         if not found and now - last_seen > STALE_SECONDS:
             rec.stop()
             return False                     # stranger left -> back to idle
@@ -552,7 +570,7 @@ def record_session(cap, first_frame, rec, sct, monitor, args, t0):
         rec.write_screen(screen)
 
         if not args.no_preview:
-            cv2.imshow("Laptop Guard (press q to quit)", annotated)
+            cv2.imshow("SentinelFace (press q to quit)", annotated)
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 return True
 
@@ -593,7 +611,7 @@ def main(argv=None):
                 if timed_out(args, t0):
                     return
                 if not args.no_preview:
-                    cv2.imshow("Laptop Guard (press q to quit)", idle_placeholder())
+                    cv2.imshow("SentinelFace (press q to quit)", idle_placeholder())
                     if cv2.waitKey(100) & 0xFF == ord("q"):
                         return
                 else:
@@ -619,7 +637,7 @@ def main(argv=None):
                         cv2.rectangle(shown, (x, y), (x + w, y + h), (0, 255, 0), 2)
                     for (x, y, w, h) in owners:
                         cv2.rectangle(shown, (x, y), (x + w, y + h), (255, 255, 0), 2)
-                    cv2.imshow("Laptop Guard (press q to quit)", shown)
+                    cv2.imshow("SentinelFace (press q to quit)", shown)
                     if cv2.waitKey(1) & 0xFF == ord("q"):
                         return
                 if hits >= MIN_SAMPLE_HITS:

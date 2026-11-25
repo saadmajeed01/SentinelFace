@@ -12,20 +12,22 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 from PyQt6.QtCore import QCoreApplication, QTimer
 from PyQt6.QtGui import QAction, QIcon, QCloseEvent
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QSystemTrayIcon, QMessageBox,
-    qApp,
+    QMenu, QLabel, QFrame, QVBoxLayout, QHBoxLayout, QWidget,
 )
 
 import config
 import guard
-import monitor_thread
 import enroll
-import face_manager
-import settings_dialog
-import enrollment_wizard
+from . import monitor_thread
+from . import face_manager
+from . import settings_dialog
+from . import enrollment_wizard
+from . import settings_store
 
 
 class SentinelFaceApp(QMainWindow):
@@ -42,6 +44,9 @@ class SentinelFaceApp(QMainWindow):
         # monitoring state
         self._monitor_thread = None
         self._recording_session = None
+        # initial state: monitor stopped, so Start is enabled and Stop is not
+        self.actStartMonitor.setEnabled(True)
+        self.actStopMonitor.setEnabled(False)
 
     # ---------------------------------------------------------------- tray
     def _setup_system_tray(self):
@@ -53,7 +58,10 @@ class SentinelFaceApp(QMainWindow):
         # menu
         show_act = QAction("Show", self, triggered=self.show)
         quit_act = QAction("Quit", self, triggered=self._quit_app)
-        self.tray.setContextMenu(QMenu([show_act, quit_act]))
+        tray_menu = QMenu(self)
+        tray_menu.addAction(show_act)
+        tray_menu.addAction(quit_act)
+        self.tray.setContextMenu(tray_menu)
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
 
@@ -72,6 +80,15 @@ class SentinelFaceApp(QMainWindow):
         enroll_menu.addAction(enroll_act)
         enroll_menu.addAction(manage_act)
         enroll_menu.addAction(retrain_act)
+
+        # Monitor menu (start/stop the duty-cycled monitor thread)
+        monitor_menu = menubar.addMenu("Monitor")
+        self.actStartMonitor = QAction("Start Monitor", self,
+                                       triggered=self._start_monitor)
+        self.actStopMonitor = QAction("Stop Monitor", self,
+                                      triggered=self._stop_monitor)
+        monitor_menu.addAction(self.actStartMonitor)
+        monitor_menu.addAction(self.actStopMonitor)
 
         # Settings menu
         settings_menu = menubar.addMenu("Settings")
@@ -110,9 +127,9 @@ class SentinelFaceApp(QMainWindow):
         self.cards.setObjectName("cards")
         cl = QHBoxLayout(self.cards)
         cl.setSpacing(20)
-        self._build_card(cl, "Faces Enrolled", "0", "#16a34a")
-        self._build_card(cl, "Recordings", "0", "#3b82f6")
-        self._build_card(cl, "Last Recording", "—", "#eab308")
+        self.face_card_val = self._build_card(cl, "Faces Enrolled", "0", "#16a34a")
+        self.record_card_val = self._build_card(cl, "Recordings", "0", "#3b82f6")
+        self.last_card_val = self._build_card(cl, "Last Recording", "—", "#eab308")
         lay.addWidget(self.cards)
 
         # Bottom status line
@@ -120,18 +137,18 @@ class SentinelFaceApp(QMainWindow):
         self.statusLine.setObjectName("stepHint")
         lay.addWidget(self.statusLine)
 
-    def _build_card(self, parent, title, value, accent):
+    def _build_card(self, parent, title, value, accent, value_key=""):
         card = QFrame()
         card.setObjectName("card")
         cl = QVBoxLayout(card)
         cl.setSpacing(6)
         cl.addWidget(QLabel(title, objectName="cardTitle"))
-        self.val = QLabel(value, objectName="cardValue")
-        self.val.setProperty("class", "cardValue")
-        # use a closure so each card captures its own ref
-        cl.addWidget(self.val)
+        val = QLabel(value, objectName="cardValue")
+        val.setProperty("class", "cardValue")
+        cl.addWidget(val)
         cl.addStretch(1)
         parent.addWidget(card)
+        return val
 
     # ---------------------------------------------------------------- actions
     def _quit_app(self):
@@ -151,8 +168,15 @@ class SentinelFaceApp(QMainWindow):
             self._refresh_stats()
 
     def _manage_faces(self):
-        dlg = face_manager.FaceManager(self)
+        from PyQt6.QtWidgets import QDialog, QVBoxLayout
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Manage Faces — {config.APP_NAME}")
+        dlg.resize(640, 520)
+        lay = QVBoxLayout(dlg)
+        fm = face_manager.FaceManager(dlg)
+        lay.addWidget(fm)
         dlg.exec()
+        self._refresh_stats()
 
     def _retrain(self):
         if QMessageBox.question(
@@ -168,21 +192,31 @@ class SentinelFaceApp(QMainWindow):
         data = enroll.load_owner()
         current_sens = 0.34
         if data is not None:
-            current_sens = data["threshold"]
-        sdlg = settings_settings_dialog.SettingsDialog(
+            current_sens = float(data["threshold"])
+        sdlg = settings_dialog.SettingsDialog(
             self,
             sensitivity=current_sens,
-            audio_alerts=True,
-            visual_alerts=True,
             cycle_seconds=config.CYCLE_SECONDS,
             stale_seconds=config.STALE_SECONDS,
-            auto_start=config.SHORTCUT_NAME in ["SentinelFace.lnk"] if False else False,
+            auto_start=settings_store.load_settings().get("auto_start", False),
         )
         if sdlg.exec():
             vals = sdlg.values()
             # apply new settings
             config.STALE_SECONDS = vals["stale_seconds"]
             config.CYCLE_SECONDS = vals["cycle_seconds"]
+            settings_store.save_settings(vals)
+            # persist the sensitivity threshold to owner.npz and, while the
+            # monitor is running, override the threshold used by guard.analyze()
+            sens = vals.get("sensitivity")
+            if sens is not None:
+                enroll.set_threshold(sens)
+                if self._monitor_thread is not None:
+                    self._monitor_thread.set_threshold_override(sens)
+                    if self._monitor_thread.isRunning():
+                        self.statusLine.setText(
+                            f"Sensitivity updated to {sens:.2f}"
+                        )
             self._refresh_stats()
 
     def _about(self):
@@ -200,16 +234,20 @@ class SentinelFaceApp(QMainWindow):
     def _start_monitor(self):
         if self._monitor_thread and self._monitor_thread.isRunning():
             return
-        data = enroll.load_owner()
         duration = 0.0
         self._monitor_thread = monitor_thread.MonitorThread()
+        sens = settings_store.load_settings().get("sensitivity")
+        if sens is not None:
+            self._monitor_thread.set_threshold_override(sens)
+        self.actStartMonitor.setEnabled(True)
+        self.actStopMonitor.setEnabled(False)
         self._monitor_thread.statusChanged.connect(self._on_status)
         self._monitor_thread.detectionEvent.connect(self._on_detection)
         self._monitor_thread.recordingStarted.connect(self._on_record_start)
         self._monitor_thread.recordingStopped.connect(self._on_record_stop)
         self._monitor_thread.errorOccurred.connect(self._on_error)
         self._monitor_thread.start_monitoring(
-            camera_index=config.camera_index,
+            camera_index=config.CAMERA_INDEX,
             duration=duration,
         )
         self.statusDot.setProperty("id", "active")
@@ -221,6 +259,8 @@ class SentinelFaceApp(QMainWindow):
         self.tray.setToolTip(f"{config.APP_NAME} — Monitoring active")
 
     def _stop_monitor(self):
+        self.actStartMonitor.setEnabled(True)
+        self.actStopMonitor.setEnabled(False)
         if self._monitor_thread and self._monitor_thread.isRunning():
             self._monitor_thread.stop()
         self.statusDot.setProperty("id", "inactive")
@@ -266,15 +306,15 @@ class SentinelFaceApp(QMainWindow):
             )
 
     def _on_record_start(self, session_dir):
-        self.recording_session = session_dir
+        self._recording_session = session_dir
         self._refresh_stats()
         # update tray
         self.tray.setToolTip(
-            f"{config.APP_NAME} — Recording ({session_dir.name})"
+            f"{config.APP_NAME} — Recording ({session_dir})"
         )
 
     def _on_record_stop(self, session_dir, duration):
-        self.recording_session = None
+        self._recording_session = None
         self._refresh_stats()
         self.statusLine.setText(
             f"Recording stopped ({duration:.1f}s) — saved to {session_dir}"
@@ -285,40 +325,42 @@ class SentinelFaceApp(QMainWindow):
         QMessageBox.critical(self, "SentinelFace error", msg)
         self.tray.setToolTip(f"{config.APP_NAME} — Error")
 
+    # ---------------------------------------------------------------- legacy: run as monitor
+
     def _refresh_stats(self):
         data = enroll.load_owner()
         if data is not None:
             unique = int(len(np.unique(data["people"])))
-            self.val.setText(str(unique))
-        # TODO: count recordings in RECORD_DIR
+            self.face_card_val.setText(str(unique))
+        # count recordings in RECORD_DIR
+        try:
+            from pathlib import Path
+            rec_dir = Path(config.RECORD_DIR)
+            if rec_dir.exists():
+                count = len([p for p in rec_dir.iterdir() if p.is_dir()])
+            else:
+                count = 0
+            self.record_card_val.setText(str(count))
+        except Exception:
+            self.record_card_val.setText("0")
+        # last recording timestamp/duration
+        try:
+            from pathlib import Path
+            last_rec = Path(config.RECORD_DIR) / "last_session.txt"
+            if last_rec.exists():
+                txt = last_rec.read_text().strip()
+                self.last_card_val.setText(txt)
+            else:
+                self.last_card_val.setText("—")
+        except Exception:
+            self.last_card_val.setText("—")
 
-    # ---------------------------------------------------------------- legacy: run as monitor
-    @staticmethod
-    def run_monitor():
-        """Run the hidden monitor loop (no GUI)."""
-        app = QApplication.instance()
-        if app is None:
-            # use system pythonw; this function delegates to guard.main(["--no-preview"])
-            from PyQt6.QtWidgets import QApplication
-            app = QApplication([])
-        # create a minimal invisible window just for the app instance
-        win = QMainWindow()
-        win.setVisible(False)
-        # Immediately run guard.main
-        guard.main(["--no-preview"])
-        win.close()
-        app.quit()
-
+    # ----------------------------------------------------------------
 
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(config.APP_NAME)
     app.setOrganizationName(config.ORGANIZATION)
-
-    # If command-line arg "monitor" is passed, go straight to hidden monitoring
-    if len(sys.argv) > 1 and sys.argv[1].lower() == "monitor":
-        QApplication.instance().run_monitor()
-        return
 
     window = SentinelFaceApp()
     window.show()

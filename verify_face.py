@@ -1,5 +1,5 @@
 """
-One-off verification for Laptop Guard's owner-exclusion.
+One-off verification for SentinelFace's owner-exclusion.
 
 Scores two faces against the enrolled owner data:
   1. a stranger photo file (passed as argv[1])  - must score BELOW threshold (would record)
