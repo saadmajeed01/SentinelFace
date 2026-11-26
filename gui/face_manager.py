@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
 
 import config
 import enroll
+import security
 try:
     from gui import enrollment_wizard
 except ImportError:  # frozen (PyInstaller) onefile builds
@@ -65,6 +66,12 @@ class FaceManager(QWidget):
         self.btnRemoveAll = QPushButton("Remove All")
         self.btnRemoveAll.setProperty("class", "danger")
         self.btnRemoveAll.clicked.connect(self.remove_all_faces)
+        self.btnErase = QPushButton("Erase All Data…")
+        self.btnErase.setProperty("class", "danger")
+        self.btnErase.setToolTip(
+            "Delete every piece of personal data: enrolled faces, "
+            "recordings, intruder snapshots and logs.")
+        self.btnErase.clicked.connect(self.erase_all_data)
         self.btnRefresh = QPushButton("Refresh")
         self.btnRefresh.setProperty("class", "ghost")
         self.btnRefresh.clicked.connect(self.refresh)
@@ -73,6 +80,7 @@ class FaceManager(QWidget):
         btnRow.addStretch(1)
         btnRow.addWidget(self.btnRemove)
         btnRow.addWidget(self.btnRemoveAll)
+        btnRow.addWidget(self.btnErase)
         lay.addLayout(btnRow)
 
         self.lblStatus = QLabel("")
@@ -229,6 +237,7 @@ class FaceManager(QWidget):
             selected_thumb.unlink()
 
         enroll._write_owner(new_emb, new_people, names=new_names)
+        security.audit("face_removed")
         self.refresh()
 
     def remove_all_faces(self):
@@ -254,6 +263,50 @@ class FaceManager(QWidget):
                              dtype="float32")
             enroll._write_owner(
                 empty, np.zeros((0,), dtype=np.int16), names=None)
+            security.audit("faces_removed_all", count=count)
         except Exception as e:
             QMessageBox.critical(self, "Remove all failed", str(e))
+        self.refresh()
+
+    # ------------------------------------------------------- privacy reset
+    def erase_all_data(self):
+        """GDPR-style erase: delete ALL personal data on this device.
+
+        Recordings, intruder snapshots, face thumbnails, the enrolled
+        embeddings and logs are removed in one step. The action is
+        audited so a privacy reset is never silent.
+        """
+        reply = QMessageBox.question(
+            self, "Erase all data",
+            "Erase ALL SentinelFace data on this device?\n\n"
+            "• Enrolled faces (biometric embeddings)\n"
+            "• All recordings and intruder snapshots\n"
+            "• Face thumbnails and logs\n\n"
+            "This cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        # second confirmation - destructive and irreversible
+        reply = QMessageBox.question(
+            self, "Confirm erase",
+            "Last chance: permanently delete all of the data listed above?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            result = security.erase_user_data()
+        except Exception as e:
+            QMessageBox.critical(self, "Erase failed", str(e))
+            return
+        if result["failed"]:
+            QMessageBox.warning(
+                self, "Erase incomplete",
+                "Some items could not be deleted: "
+                + ", ".join(result["failed"]))
+        else:
+            QMessageBox.information(
+                self, "Data erased",
+                "All personal data has been deleted from this device.")
         self.refresh()

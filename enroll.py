@@ -15,6 +15,7 @@ Keys during enrollment:
 """
 
 import argparse
+import io
 import logging
 import sys
 import time
@@ -23,6 +24,7 @@ import cv2
 import numpy as np
 
 import guard
+import security
 
 WINDOW = "SentinelFace enrollment"
 STEPS = [
@@ -173,6 +175,9 @@ def _compute_threshold(unit, people):
 def _write_owner(emb, people, names=None, threshold=None):
     """Persist embeddings + threshold to guard.OWNER_PATH.
 
+    The payload is DPAPI-sealed at rest (biometric PII is never written
+    as plaintext) and the file ACL is restricted to the current user.
+
     names (optional): per-sample display names, parallel to people.
     threshold (optional): explicit match threshold; when None it is
     calibrated per person via _compute_threshold().
@@ -192,8 +197,13 @@ def _write_owner(emb, people, names=None, threshold=None):
         "created": np.str_(time.strftime("%Y-%m-%dT%H:%M:%S")),
     }
     if names is not None:
-        save["names"] = np.asarray(names, dtype=object)
-    np.savez(guard.OWNER_PATH, **save)
+        # unicode (never object/pickle) so loading needs no allow_pickle
+        save["names"] = np.asarray([str(n) for n in names])
+    buf = io.BytesIO()
+    np.savez(buf, **save)
+    # fail closed: a sealing error aborts the save instead of writing
+    # unencrypted biometric data to disk
+    security.write_payload(guard.OWNER_PATH, buf.getvalue())
     return {
         "people": int(len(np.unique(people))),
         "samples": int(len(emb)),
@@ -203,21 +213,35 @@ def _write_owner(emb, people, names=None, threshold=None):
 
 
 def load_owner():
-    """Load the persisted enrollment, or None when absent/unreadable."""
+    """Load the persisted enrollment, or None when absent/unreadable.
+
+    Fail closed: undecryptable/corrupt data returns None (the app then
+    treats every face as unknown rather than trusting damaged PII).
+    """
     if not guard.OWNER_PATH.exists():
         return None
     try:
-        data = np.load(guard.OWNER_PATH, allow_pickle=True)
+        raw = security.read_payload(guard.OWNER_PATH)
+        data = np.load(io.BytesIO(raw), allow_pickle=False)
         result = {
             "embeddings": np.asarray(data["embeddings"], dtype="float32"),
             "people": np.asarray(data["people"]),
             "threshold": float(data["threshold"]),
         }
-        if "names" in data:
-            result["names"] = np.asarray(data["names"], dtype=object)
+        if "names" in data.files:
+            try:
+                result["names"] = np.asarray(data["names"])
+            except Exception:
+                # legacy object-array names require pickle: refuse to
+                # unpickle (code-execution risk) and drop the labels
+                logging.warning("owner labels dropped (legacy pickle "
+                                "format refused)")
+        if not security.is_sealed(guard.OWNER_PATH.read_bytes()):
+            security.migrate_legacy(guard.OWNER_PATH)
         return result
     except Exception as e:
-        logging.error("failed to load owner.npz: %s", e)
+        logging.error("failed to load owner data: %s", e)
+        security.audit("owner_load_failed")
         return None
 
 

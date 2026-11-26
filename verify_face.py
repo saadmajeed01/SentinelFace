@@ -6,6 +6,10 @@ Scores two faces against the enrolled owner data:
   2. a live camera frame of the owner           - must score AT/ABOVE threshold (would be ignored)
 
 Exit code 0 = both PASS, 1 = at least one FAIL, 2 = could not complete a check.
+
+Fail closed: every error path (missing models, unreadable owner data,
+detector/scoring exception, camera failure) exits non-zero - a check can
+only pass when both comparisons genuinely succeeded.
 """
 
 import sys
@@ -15,8 +19,12 @@ import cv2
 
 import guard
 
+_FAIL_SCORE = "FAIL: scoring error ({err}) - cannot verify (fail closed)"
+
 
 def face_row(img):
+    if guard.FACE_DET is None:
+        return None
     guard.FACE_DET.setInputSize((img.shape[1], img.shape[0]))
     _score, faces = guard.FACE_DET.detect(img)
     if faces is None or not len(faces):
@@ -25,14 +33,30 @@ def face_row(img):
 
 
 def score_image(img):
-    row = face_row(img)
-    if row is None:
+    """Owner similarity of the most prominent face, or None (fail closed:
+    no face / no recognizer / scoring error all mean 'cannot verify')."""
+    if guard.FACE_REC is None or guard.OWNER_EMB is None:
         return None
-    aligned = guard.FACE_REC.alignCrop(img, row)
-    return guard.owner_score(aligned)
+    try:
+        row = face_row(img)
+        if row is None:
+            return None
+        aligned = guard.FACE_REC.alignCrop(img, row)
+        return guard.owner_score(aligned)
+    except Exception as exc:          # never report a score we could not compute
+        print(_FAIL_SCORE.format(err=exc))
+        return None
 
 
 def main():
+    try:
+        return _run()
+    except Exception as exc:          # fail closed: no exception = no PASS
+        print(f"FAIL: verification aborted ({exc})")
+        return 2
+
+
+def _run():
     if len(sys.argv) < 2:
         print("usage: python verify_face.py <stranger_image>")
         return 2

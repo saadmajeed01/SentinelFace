@@ -4,16 +4,25 @@ SentinelFace Windows service — runs the duty-cycled monitor headlessly.
 
 Install / control (from an elevated Command Prompt):
 
-    SentinelFaceService.exe install     # register the service
+    SentinelFaceService.exe install     # register the service (locks the DACL)
     sc start SentinelFaceMonitor        # start it
-    sc stop  SentinelFaceMonitor        # stop it
+    sc stop  SentinelFaceMonitor        # stop it (Administrators only)
     sc query SentinelFaceMonitor        # check status
     SentinelFaceService.exe remove      # unregister it
+
+Security hardening:
+  * The service DACL is restricted to SYSTEM + Administrators at install
+    time (SERVICE_SDDL), so a standard user cannot stop, reconfigure or
+    disable monitoring - stopping requires elevation.
+  * Start/stop/stop-failure events go to the audit log (tamper evidence):
+    monitoring cannot be switched off silently.
 
 The service uses the same guard.py engine as the GUI: no window, no console,
 camera off between samples, recordings in %LOCALAPPDATA%\SentinelFace.
 """
 
+import os
+import subprocess
 import sys
 import traceback
 
@@ -38,6 +47,48 @@ if not getattr(sys, "frozen", False):
 
 import config  # noqa: F401  (creates the app data directories)
 import guard
+import security
+
+# Service DACL: SYSTEM + Builtin Administrators only (full control).
+# Deliberately grants NOTHING to Interactive Users (IU), Authenticated
+# Users (AU), Builtin Users (BU) or World (WD): a standard user cannot
+# even query, start or stop the monitor, so monitoring cannot be disabled
+# without elevation (stopping requires Administrators rights).
+SERVICE_SDDL = (
+    "D:(A;;CCDCLCSWRPDTLOCRSDRCWDWO;;;SY)"
+    "(A;;CCDCLCSWRPDTLOCRSDRCWDWO;;;BA)"
+)
+
+
+def lock_service_dacl(name=None, sddl=SERVICE_SDDL):
+    """Restrict the service DACL to SYSTEM + Administrators.
+
+    Returns True on success. Requires elevation (the installer runs
+    elevated). Failures are audited rather than silently ignored.
+    """
+    name = name or SentinelFaceService._svc_name_
+    try:
+        r = subprocess.run(["sc", "sdset", name, sddl],
+                           capture_output=True, text=True, timeout=30)
+        ok = r.returncode == 0
+        if not ok:
+            logging_error = (r.stderr or r.stdout or "").strip()[:160]
+            security.audit("service_dacl_failed", detail=logging_error)
+        return ok
+    except Exception as exc:
+        security.audit("service_dacl_failed", detail=str(exc)[:160])
+        return False
+
+
+def is_elevated():
+    """True when the current process holds administrator rights."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
 
 
 class SentinelFaceService(win32serviceutil.ServiceFramework):
@@ -65,13 +116,16 @@ class SentinelFaceService(win32serviceutil.ServiceFramework):
             return win32event.WaitForSingleObject(
                 self.stop_event, 0) == win32event.WAIT_OBJECT_0
 
+        security.audit("service_start")
         try:
             # Same engine as `python guard.py --no-preview`, with a stop
             # callback so the Service Control Manager can shut us down.
             guard.main(["--no-preview", "--no-beep"], stop_check=is_stopped)
         except Exception:
+            security.audit("service_error")
             servicemanager.LogErrorMsg(traceback.format_exc())
         finally:
+            security.audit("service_stop")
             servicemanager.LogMsg(
                 servicemanager.EVENTLOG_INFORMATION_TYPE,
                 servicemanager.PYS_SERVICE_STOPPED,
@@ -79,6 +133,9 @@ class SentinelFaceService(win32serviceutil.ServiceFramework):
             )
 
     def SvcStop(self):
+        # The SCM only delivers SvcStop to callers allowed by the service
+        # DACL (SYSTEM/Administrators) - audit it so a stop is never silent.
+        security.audit("service_stop_requested")
         self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
         win32event.SetEvent(self.stop_event)
 
@@ -90,8 +147,24 @@ def main():
         servicemanager.PrepareToHostSingle(SentinelFaceService)
         servicemanager.StartServiceCtrlDispatcher()
     else:
-        # install / start / stop / remove / debug
+        cmd = (sys.argv[1] or "").lower()
+        if cmd in ("install", "start") and not is_elevated():
+            # fail closed: refuse to (re)configure without elevation
+            print("administrator rights are required to install/start "
+                  "the SentinelFace service")
+            security.audit("service_admin_required", command=cmd)
+            raise SystemExit(5)
         win32serviceutil.HandleCommandLine(SentinelFaceService)
+        if cmd == "install":
+            # Lock the DACL down right after registration so monitoring
+            # can never be stopped or reconfigured by a standard user.
+            if lock_service_dacl():
+                security.audit("service_dacl_locked")
+            else:
+                print("warning: could not restrict the service DACL - "
+                      "run: sc sdset SentinelFaceMonitor "
+                      + SERVICE_SDDL)
+                raise SystemExit(6)
 
 
 if __name__ == "__main__":

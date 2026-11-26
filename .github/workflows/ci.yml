@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-scan:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install bandit pip-audit detect-secrets pyinstaller
+
+      # ---------------------------------------------------------- unit tests
+      # Offline: mocked camera/audio, temp dirs only, QT offscreen.
+      - name: Run unit tests (fail-closed + security suite)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -v
+
+      # ----------------------------------------------------------------- SAST
+      # Fail on HIGH/CRITICAL severity findings (LOW/MEDIUM are tracked
+      # in REPORT_03 with documented justification).
+      - name: SAST (bandit)
+        shell: bash
+        run: |
+          python -m bandit -r . -x ./tests,./models,./installer \
+            -f json -o bandit_report.json || true
+          python -c "import json,sys; r=json.load(open('bandit_report.json')); t=r['metrics']['_totals']; h=t.get('SEVERITY.HIGH',0)+t.get('SEVERITY.CRITICAL',0); print('HIGH/CRITICAL:',h,'MEDIUM:',t.get('SEVERITY.MEDIUM',0),'LOW:',t.get('SEVERITY.LOW',0)); sys.exit(1 if h else 0)"
+
+      # ----------------------------------------------------------------- SCA
+      - name: SCA (pip-audit)
+        run: python -m pip_audit -r requirements.txt --format json --output pip_audit_report.json
+
+      # ---------------------------------------------------------- secret scan
+      - name: Secret scan (detect-secrets)
+        run: python -m detect_secrets scan --all-files --baseline .secrets.baseline .
+
+      - name: Upload scan reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-reports
+          path: |
+            bandit_report.json
+            pip_audit_report.json
+          if-no-files-found: ignore
+
+  # ----------------------------------------------------------------- build
+  build:
+    needs: test-and-scan
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build executable
+        run: python -m PyInstaller --noconfirm SentinelFace.spec
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: sentinelface-build
+          path: dist/
+          if-no-files-found: error

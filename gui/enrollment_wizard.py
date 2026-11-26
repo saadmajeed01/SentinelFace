@@ -13,11 +13,12 @@ from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox,
-    QLineEdit, QProgressBar, QFrame, QMessageBox, QWidget,
+    QLineEdit, QProgressBar, QFrame, QMessageBox, QWidget, QCheckBox,
 )
 
 import config
 import enroll
+import security
 try:
     import guard
 except ImportError:  # frozen (PyInstaller) onefile builds
@@ -75,9 +76,10 @@ class EnrollmentWizard(QDialog):
 
         self._last_frame = None
         self._face_box = None
+        self._screen = "consent"
 
         self._build_ui()
-        self._show_count_step()
+        self._show_consent_step()
 
     # ---------------------------------------------------------------- ui
     def _build_ui(self):
@@ -119,9 +121,64 @@ class EnrollmentWizard(QDialog):
             if widget is not None:
                 widget.deleteLater()
 
+    def _set_next(self, slot, text):
+        """Point the Next button at `slot` (reconnect cleanly)."""
+        try:
+            self.btnNext.clicked.disconnect()
+        except TypeError:
+            pass
+        self.btnNext.clicked.connect(slot)
+        self.btnNext.setText(text)
+
+    # ---------------------------------------------------------------- step 0: consent
+    def _show_consent_step(self):
+        """GDPR-style consent gate shown before any capture starts."""
+        self._clear_content()
+        self._screen = "consent"
+        lay = self._content.layout()
+
+        title = QLabel("Biometric data — your consent")
+        title.setObjectName("dialogHeading")
+        body = QLabel(
+            "To recognize trusted faces, SentinelFace captures images of "
+            "faces from your camera and converts them into mathematical "
+            "representations (embeddings).\n\n"
+            "• Stored encrypted on THIS DEVICE ONLY — never uploaded, "
+            "never shared, never sent anywhere.\n"
+            "• Used only to ignore enrolled faces; anyone else triggers "
+            "recording.\n"
+            "• Delete at any time: Manage Faces → Remove All, or Erase "
+            "All Data.\n"
+            "• Enrolling is optional — the monitor also works without any "
+            "enrolled face.\n\n"
+            "Continuing requires your consent to capture and store this "
+            "biometric data on this device."
+        )
+        body.setObjectName("dialogHint")
+        body.setWordWrap(True)
+
+        self.consentCheck = QCheckBox(
+            "I consent to capturing and storing face embeddings on this device")
+        self.consentCheck.stateChanged.connect(self._on_consent_toggled)
+
+        lay.addWidget(title)
+        lay.addSpacing(8)
+        lay.addWidget(body)
+        lay.addSpacing(16)
+        lay.addWidget(self.consentCheck)
+        lay.addStretch(1)
+
+        self.btnBack.setEnabled(False)
+        self._set_next(self._next_step, "I Consent — Continue")
+        self.btnNext.setEnabled(False)
+
+    def _on_consent_toggled(self, state):
+        self.btnNext.setEnabled(bool(state))
+
     # ---------------------------------------------------------------- step 1: count
     def _show_count_step(self):
         self._clear_content()
+        self._screen = "count"
         lay = self._content.layout()
 
         title = QLabel("How many faces would you like to enroll?")
@@ -149,11 +206,12 @@ class EnrollmentWizard(QDialog):
 
         self.btnBack.setEnabled(False)
         self.btnNext.setEnabled(True)
-        self.btnNext.setText("Next")
+        self._set_next(self._next_step, "Next")
 
     # ---------------------------------------------------------------- step 2: per-person
     def _show_person_step(self):
         self._clear_content()
+        self._screen = "person"
         lay = self._content.layout()
 
         person = self.current_person + 1
@@ -231,9 +289,7 @@ class EnrollmentWizard(QDialog):
 
         self.btnBack.setEnabled(self.current_person > 0)
         self.btnNext.setEnabled(False)
-        self.btnNext.setText("Next Person")
-        self.btnNext.clicked.disconnect()
-        self.btnNext.clicked.connect(self._finish_person)
+        self._set_next(self._finish_person, "Next Person")
 
         self.step_index = 0
         self.pose_feats = []
@@ -394,6 +450,13 @@ class EnrollmentWizard(QDialog):
 
     # ---------------------------------------------------------------- navigation
     def _next_step(self):
+        if self._screen == "consent":
+            if not getattr(self, "consentCheck", None) or \
+                    not self.consentCheck.isChecked():
+                return                      # fail closed: no consent, no capture
+            security.audit("enrollment_consent_given")
+            self._show_count_step()
+            return
         self.people_count = self.spinCount.value()
         self.current_person = 0
         self.all_feats = []
@@ -508,6 +571,8 @@ class EnrollmentWizard(QDialog):
             all_people,
             names=all_names,
         )
+        security.audit("enrollment_saved", faces=summary["people"],
+                       samples=summary["samples"])
         QMessageBox.information(
             self, "Enrollment complete",
             f"{summary['people']} face(s) enrolled "

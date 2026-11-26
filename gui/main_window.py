@@ -473,6 +473,8 @@ class SentinelFaceApp(QMainWindow):
     def _start_monitor(self):
         if self._monitor_thread and self._monitor_thread.isRunning():
             return
+        import security
+        security.audit("monitor_start_requested", source="gui")
         self._monitor_thread = monitor_thread.MonitorThread()
         sens = settings_store.load_settings().get("sensitivity")
         if sens is not None:
@@ -495,6 +497,8 @@ class SentinelFaceApp(QMainWindow):
         self.tray.setToolTip(f"{config.APP_NAME} — Starting monitor")
 
     def _stop_monitor(self):
+        import security
+        security.audit("monitor_stop_requested", source="gui")
         self.actStartMonitor.setEnabled(True)
         self.actStopMonitor.setEnabled(False)
         self.btnStart.setEnabled(True)

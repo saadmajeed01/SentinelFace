@@ -15,6 +15,7 @@ to ~/SecurityCam for models and owner.npz from older installs.
 
 import argparse
 import datetime as dt
+import io
 import logging
 import os
 import subprocess
@@ -26,6 +27,8 @@ from pathlib import Path
 import cv2
 import mss
 import numpy as np
+
+import security
 
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SentinelFace"
 LEGACY_DIR = Path.home() / "SecurityCam"
@@ -40,6 +43,9 @@ YUNET_NAME = "face_detection_yunet_2023mar.onnx"
 SFACE_NAME = "face_recognition_sface_2021dec.onnx"
 
 APP_DIR.mkdir(parents=True, exist_ok=True)
+# Personal data lives behind a user+SYSTEM-only ACL (biometric PII,
+# recordings and snapshots are not readable by other local accounts).
+security.harden_app_dirs()
 logging.basicConfig(filename=LOG_FILE, level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 if sys.stdout is None:
@@ -86,94 +92,192 @@ def _download_file(url, dest):
     if dest.exists() and dest.stat().st_size > 1000:
         return True
     dest.parent.mkdir(parents=True, exist_ok=True)
-    logging.info("downloading %s -> %s", url, dest)
+    logging.info("downloading model %s", dest.name)
     try:
         urllib.request.urlretrieve(url, str(dest))
     except Exception as e:
-        logging.warning("model download failed (%s): %s", url, e)
+        logging.warning("model download failed for %s: %s", dest.name, e)
         return False
     if dest.exists() and dest.stat().st_size > 1000:
         logging.info("downloaded %s (%d bytes)", dest.name, dest.stat().st_size)
         return True
-    logging.warning("model download produced empty file: %s", dest)
+    logging.warning("model download produced empty file: %s", dest.name)
     return False
+
+
+def _verified_find(name, *bases):
+    """Locate a model and only return it when its SHA-256 matches the pin.
+
+    Fail closed: a missing, tampered or unpinned model is refused (and
+    audited) rather than loaded - the monitor degrades to body detection
+    instead of trusting attacker-controlled weights.
+    """
+    path = _find(name, *bases)
+    if path is None:
+        return None
+    ok, reason = security.verify_model(path, name)
+    if ok:
+        return path
+    logging.error("refusing to load model %s: %s", name, reason)
+    security.audit("model_refused", model=name, reason=reason.split(" (")[0])
+    return None
 
 
 def ensure_models():
     """Download YuNet + SFace ONNX models into MODELS_DIR when missing.
 
-    Returns True when both models are available (present or downloaded).
+    Returns True when both models are present *and* pass the pinned
+    SHA-256 check; tampered files are discarded and re-downloaded.
     """
     from config import MODEL_URLS
     ok = True
     for name, url in MODEL_URLS.items():
-        if _find(name, MODELS_DIR):
-            continue
-        ok = _download_file(url, MODELS_DIR / name) and ok
+        path = _verified_find(name, MODELS_DIR, LEGACY_DIR / "models")
+        if path is None:
+            stale = MODELS_DIR / name
+            if stale.exists():
+                logging.error("discarding model %s (failed integrity check)",
+                              name)
+                try:
+                    stale.unlink()
+                except OSError:
+                    ok = False
+                    continue
+            ok = _download_file(url, MODELS_DIR / name) and ok
+            if (MODELS_DIR / name).exists():
+                good, reason = security.verify_model(MODELS_DIR / name, name)
+                if not good:
+                    logging.error("downloaded model %s rejected: %s", name,
+                                  reason)
+                    security.audit("model_refused", model=name,
+                                   reason=reason.split(" (")[0])
+                    try:
+                        (MODELS_DIR / name).unlink()
+                    except OSError:
+                        pass
+                    ok = False
     return ok
+
+
+def _load_owner_embeds(owner_file):
+    """Load enrolled embeddings from a sealed owner.npz.
+
+    Fail closed: any read/decrypt/validation error means OWNER_EMB stays
+    None, i.e. NO face is ever treated as enrolled/known - the monitor
+    then records everything rather than trusting damaged biometric data.
+    """
+    try:
+        raw = security.read_payload(owner_file)
+        data = np.load(io.BytesIO(raw), allow_pickle=False)
+        emb = np.asarray(data["embeddings"], dtype="float32")
+        threshold = float(data["threshold"])
+        if emb.ndim != 2 or emb.shape[0] == 0 or not np.isfinite(threshold):
+            raise ValueError("invalid owner payload (shape/threshold)")
+        if not np.all(np.isfinite(emb)):
+            raise ValueError("non-finite values in owner embeddings")
+        norms = np.linalg.norm(emb, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        if not security.is_sealed(owner_file.read_bytes()):
+            security.migrate_legacy(owner_file)     # encrypt old plaintext npz
+        return emb / norms, threshold
+    except Exception:
+        logging.exception("owner data unreadable - failing closed (no face "
+                          "is treated as enrolled)")
+        security.audit("owner_load_failed")
+        return None, 0.0
 
 
 def _init_detectors():
     """Load detectors and enrolled owner faces.
 
     Failures land in guard.log even when running hidden (no console).
+    Detector load errors degrade to body-only detection (never to "the
+    frame is known"); owner load errors degrade to "no owner enrolled".
     """
     global FACE_CASCADE, HOG, FACE_DET, FACE_REC, OWNER_EMB, OWNER_THRESHOLD
 
-    # Haar cascade is only a fallback for runs without the YuNet model,
-    # so a missing file is a warning, not a fatal error.
-    FACE_CASCADE = cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    if FACE_CASCADE.empty():
-        logging.warning("Haar face cascade not available - relying on YuNet/HOG")
-        FACE_CASCADE = None
-    HOG = cv2.HOGDescriptor()
-    HOG.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-
-    yunet = _find(YUNET_NAME, MODELS_DIR, LEGACY_DIR / "models")
-    sface = _find(SFACE_NAME, MODELS_DIR, LEGACY_DIR / "models")
-    if not (yunet and sface):
-        # Models missing (e.g. first run from source): download them.
-        ensure_models()
-        yunet = _find(YUNET_NAME, MODELS_DIR, LEGACY_DIR / "models")
-        sface = _find(SFACE_NAME, MODELS_DIR, LEGACY_DIR / "models")
     FACE_DET = None
     FACE_REC = None
-    if yunet and sface:
-        # Lower score threshold (0.6 -> 0.5) for better recall on partial/occluded faces
-        # Higher NMS threshold (0.3 -> 0.4) to keep more overlapping detections
-        FACE_DET = cv2.FaceDetectorYN_create(str(yunet), "", (640, 480),
-                                             0.5, 0.4, 5000)
-        FACE_REC = cv2.FaceRecognizerSF_create(str(sface), "")
-    else:
-        logging.warning("face models missing in %s - body detection only",
-                        MODELS_DIR)
-
     OWNER_EMB = None
     OWNER_THRESHOLD = 0.0
+
+    # Haar cascade is only a fallback for runs without the YuNet model,
+    # so a missing file is a warning, not a fatal error.
+    try:
+        FACE_CASCADE = cv2.CascadeClassifier(
+            cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        if FACE_CASCADE.empty():
+            logging.warning("Haar face cascade not available - relying on YuNet/HOG")
+            FACE_CASCADE = None
+        HOG = cv2.HOGDescriptor()
+        HOG.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+    except Exception:
+        logging.exception("fallback detectors unavailable")
+        FACE_CASCADE = None
+        HOG = None
+
+    yunet = _verified_find(YUNET_NAME, MODELS_DIR, LEGACY_DIR / "models")
+    sface = _verified_find(SFACE_NAME, MODELS_DIR, LEGACY_DIR / "models")
+    if not (yunet and sface):
+        # Models missing or failed the SHA-256 pin: fetch verified copies.
+        ensure_models()
+        yunet = _verified_find(YUNET_NAME, MODELS_DIR, LEGACY_DIR / "models")
+        sface = _verified_find(SFACE_NAME, MODELS_DIR, LEGACY_DIR / "models")
+    if yunet and sface:
+        try:
+            # Lower score threshold (0.6 -> 0.5) for better recall on partial/occluded faces
+            # Higher NMS threshold (0.3 -> 0.4) to keep more overlapping detections
+            FACE_DET = cv2.FaceDetectorYN_create(str(yunet), "", (640, 480),
+                                                 0.5, 0.4, 5000)
+            FACE_REC = cv2.FaceRecognizerSF_create(str(sface), "")
+        except Exception:
+            logging.exception("face model load failed - body detection only")
+            FACE_DET = None
+            FACE_REC = None
+    else:
+        logging.error("verified face models unavailable in %s - body "
+                      "detection only (fail closed)", MODELS_DIR.name)
+
     owner_file = _find(OWNER_PATH.name, APP_DIR, LEGACY_DIR)
     if owner_file and FACE_REC is not None:
-        data = np.load(owner_file)
-        emb = np.asarray(data["embeddings"], dtype="float32")
-        norms = np.linalg.norm(emb, axis=1, keepdims=True)
-        norms[norms == 0] = 1.0
-        OWNER_EMB = emb / norms
-        OWNER_THRESHOLD = float(data["threshold"])
-        logging.info("owner face loaded from %s (%d samples, threshold %.3f) - "
-                     "enrolled faces will not trigger recording",
-                     owner_file, len(OWNER_EMB), OWNER_THRESHOLD)
+        OWNER_EMB, OWNER_THRESHOLD = _load_owner_embeds(owner_file)
+        if OWNER_EMB is not None:
+            logging.info("owner face loaded (%d samples, threshold %.3f) - "
+                         "enrolled faces will not trigger recording",
+                         len(OWNER_EMB), OWNER_THRESHOLD)
     elif owner_file:
-        logging.error("owner.npz exists but face models are missing - "
-                      "cannot ignore enrolled faces")
+        logging.error("owner.npz exists but face models are unavailable - "
+                      "cannot ignore enrolled faces; failing closed")
     else:
         logging.info("no owner enrolled - any person triggers recording")
 
 
+def detection_ready():
+    """True when at least one detection path (YuNet, Haar or HOG) works."""
+    return FACE_DET is not None or FACE_CASCADE is not None or HOG is not None
+
+
+# Defaults so analyze()/owner_score() are always safe to call, even when
+# detector initialisation failed (fail closed: never "known", never crash).
+FACE_CASCADE = None
+HOG = None
+FACE_DET = None
+FACE_REC = None
+OWNER_EMB = None
+OWNER_THRESHOLD = 0.0
+
 try:
     _init_detectors()
 except Exception:
-    logging.exception("failed to initialise detectors")
-    raise
+    logging.exception("failed to initialise detectors - failing closed "
+                      "(no face will be treated as enrolled)")
+    security.audit("detector_init_failed")
+    FACE_CASCADE = None
+    HOG = None
+    FACE_DET = None
+    FACE_REC = None
+    OWNER_EMB = None
+    OWNER_THRESHOLD = 0.0
 
 
 def open_camera(preferred):
@@ -441,12 +545,39 @@ class Recorder:
 
 
 def owner_score(aligned_face):
-    """Cosine similarity of an aligned face against every enrolled sample."""
+    """Cosine similarity of an aligned face against every enrolled sample.
+
+    Fail closed: when no owner data or recognizer is available the score
+    is -1.0 (never >= threshold), so a frame can never be mistaken for an
+    enrolled face because of a missing/broken model.
+    """
+    if OWNER_EMB is None or FACE_REC is None or len(OWNER_EMB) == 0:
+        return -1.0
     feat = np.asarray(FACE_REC.feature(aligned_face), dtype="float32").ravel()
     n = np.linalg.norm(feat)
     if n:
         feat = feat / n
     return float((OWNER_EMB @ feat).max())
+
+
+def _match_owner(frame, row, thr):
+    """True only when the face *positively* matches an enrolled owner.
+
+    Every failure mode (recognizer error, align error, missing owner
+    data) returns False - the face is treated as unknown and triggers
+    recording. Nothing here can silently classify a frame as known.
+    """
+    if OWNER_EMB is None or FACE_REC is None or len(OWNER_EMB) == 0:
+        return False, -1.0
+    try:
+        aligned = FACE_REC.alignCrop(frame, row)
+        sim = owner_score(aligned)
+    except Exception:
+        logging.warning("owner match failed - treating face as unknown "
+                        "(fail closed)")
+        security.audit("match_failed")
+        return False, -1.0
+    return bool(sim >= thr), float(sim)
 
 
 def save_intruder_snapshot(frame):
@@ -468,30 +599,42 @@ def analyze(frame, threshold=None, with_scores=False):
     Not enrolled: any face, or - when no face is visible - any body,
     triggers.
 
+    Fail closed: detector errors fall back to body detection, and a face
+    is only ever excluded when the owner match positively succeeds.
+    An exception from any stage can never classify a frame as known.
+
     ``threshold`` overrides OWNER_THRESHOLD for this call (e.g. the
     settings dialog's sensitivity slider); None uses the stored default.
     """
     triggers, owners, scores = [], [], []
     thr = OWNER_THRESHOLD if threshold is None else float(threshold)
+    detection_ok = True
 
     if FACE_DET is not None:
-        # Multi-scale detection: run at native resolution and 1.5x for better
-        # recall on small/distant faces and partial occlusions
-        h, w = frame.shape[:2]
-        all_faces = []
-        for scale in (1.0, 1.5):
-            sw, sh = int(w * scale), int(h * scale)
-            FACE_DET.setInputSize((sw, sh))
-            if scale != 1.0:
-                scaled = cv2.resize(frame, (sw, sh))
-                _score, faces = FACE_DET.detect(scaled)
+        try:
+            # Multi-scale detection: run at native resolution and 1.5x for better
+            # recall on small/distant faces and partial occlusions
+            h, w = frame.shape[:2]
+            all_faces = []
+            for scale in (1.0, 1.5):
+                sw, sh = int(w * scale), int(h * scale)
+                FACE_DET.setInputSize((sw, sh))
+                if scale != 1.0:
+                    scaled = cv2.resize(frame, (sw, sh))
+                    _score, faces = FACE_DET.detect(scaled)
+                    if faces is not None:
+                        # Scale boxes back to original frame coordinates
+                        faces[:, :4] /= scale
+                else:
+                    _score, faces = FACE_DET.detect(frame)
                 if faces is not None:
-                    # Scale boxes back to original frame coordinates
-                    faces[:, :4] /= scale
-            else:
-                _score, faces = FACE_DET.detect(frame)
-            if faces is not None:
-                all_faces.append(faces)
+                    all_faces.append(faces)
+        except Exception:
+            logging.exception("face detector failed - falling back to body "
+                              "detection (fail closed)")
+            security.audit("detection_failed")
+            detection_ok = False
+            all_faces = []
         if all_faces:
             faces = np.vstack(all_faces)
             # Simple NMS to merge overlapping detections from multi-scale
@@ -499,32 +642,33 @@ def analyze(frame, threshold=None, with_scores=False):
             for row in faces:
                 box = tuple(int(v) for v in row[:4])
                 det_score = float(row[-1])
-                sim = 0.0
-                if OWNER_EMB is not None:
-                    aligned = FACE_REC.alignCrop(frame, row)
-                    sim = owner_score(aligned)
-                    scores.append((det_score, sim))
-                    if sim >= thr:
-                        owners.append(box)
-                        continue
+                is_owner, sim = _match_owner(frame, row, thr)
+                scores.append((det_score, sim))
+                if is_owner:
+                    owners.append(box)
                 else:
-                    scores.append((det_score, 0.0))
-                triggers.append(box)
+                    triggers.append(box)
 
-    if OWNER_EMB is None:
-        # not enrolled: fall back to Haar faces / HOG bodies when needed
-        if not triggers and FACE_DET is None and FACE_CASCADE is not None:
-            small = cv2.resize(frame, None, fx=0.5, fy=0.5)
-            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-            for (x, y, w, h) in FACE_CASCADE.detectMultiScale(
-                    gray, scaleFactor=1.2, minNeighbors=6, minSize=(40, 40)):
-                triggers.append((int(x * 2), int(y * 2), int(w * 2), int(h * 2)))
-        if not triggers:
-            small = cv2.resize(frame, None, fx=0.5, fy=0.5)
-            rects, _weights = HOG.detectMultiScale(small, winStride=(8, 8),
-                                                   scale=1.05, hitThreshold=0.5)
-            for (x, y, w, h) in rects:
-                triggers.append((int(x * 2), int(y * 2), int(w * 2), int(h * 2)))
+    # Body/haar fallback: used when no owner is enrolled (any person
+    # triggers) and whenever face detection itself failed - a broken
+    # detector must never leave a frame silently unexamined.
+    if (OWNER_EMB is None or not detection_ok) and not triggers:
+        try:
+            if not triggers and FACE_DET is None and FACE_CASCADE is not None:
+                small = cv2.resize(frame, None, fx=0.5, fy=0.5)
+                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                for (x, y, w, h) in FACE_CASCADE.detectMultiScale(
+                        gray, scaleFactor=1.2, minNeighbors=6, minSize=(40, 40)):
+                    triggers.append((int(x * 2), int(y * 2), int(w * 2), int(h * 2)))
+            if not triggers and HOG is not None:
+                small = cv2.resize(frame, None, fx=0.5, fy=0.5)
+                rects, _weights = HOG.detectMultiScale(small, winStride=(8, 8),
+                                                       scale=1.05, hitThreshold=0.5)
+                for (x, y, w, h) in rects:
+                    triggers.append((int(x * 2), int(y * 2), int(w * 2), int(h * 2)))
+        except Exception:
+            logging.exception("fallback detection failed - frame yields no "
+                              "owner match (fail closed)")
 
     return (triggers, owners, scores) if with_scores else (triggers, owners)
 
@@ -667,11 +811,11 @@ def main(argv=None, stop_check=None):
     t0 = time.time()
     cap = None
     printed_cam = False
+    camera_errors = 0
 
-    try:
-        PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
-    except Exception:
-        pass
+    # Tamper-resistant PID file (DPAPI-sealed): a plain-text or forged
+    # file fails verification and is discarded.
+    security.write_pid(PID_FILE)
 
     print("[guard] running (duty-cycle: camera samples every "
           f"{CYCLE_SECONDS:.0f}s, LED off between samples)")
@@ -680,10 +824,20 @@ def main(argv=None, stop_check=None):
     else:
         print("[guard] mode: no owner enrolled - any person triggers recording "
               "(run setup to enroll faces)")
+    security.audit("monitor_start", pid=os.getpid(),
+                   enrolled=OWNER_EMB is not None)
 
     try:
+        if not detection_ready():
+            # Never silently run "monitoring" with no ability to detect:
+            # surface the failure to the caller (service log / GUI banner).
+            security.audit("detection_unavailable")
+            raise RuntimeError(
+                "no face/body detector available - refusing to claim "
+                "monitoring (fail closed)")
         while True:
             # ---- IDLE: camera released, LED dark, wait for next sample ----
+            security.write_state("idle")
             wait_until = time.time() + CYCLE_SECONDS
             while time.time() < wait_until:
                 if timed_out(args, t0) or (stop_check and stop_check()):
@@ -696,10 +850,26 @@ def main(argv=None, stop_check=None):
                     time.sleep(0.2)
 
             # ---- SAMPLE: camera on for a moment, look for a stranger ----
-            cap, idx = open_camera(args.camera)
+            try:
+                cap, idx = open_camera(args.camera)
+                camera_errors = 0
+            except RuntimeError as e:
+                # Camera unavailable: retry quietly instead of dying.
+                # Fail closed - with no frame there is never a "known" face.
+                camera_errors += 1
+                if camera_errors == 1:
+                    logging.error("camera unavailable - retrying: %s", e)
+                    security.audit("camera_unavailable")
+                    print(f"[guard] {e}")
+                security.write_state("no-camera")
+                if stop_check and stop_check():
+                    return
+                time.sleep(max(CYCLE_SECONDS, 5.0))
+                continue
             if not printed_cam:
                 print(f"[guard] using camera {idx}")
                 printed_cam = True
+            security.write_state("monitoring")
             hits = 0
             frame = None
             for _ in range(SAMPLE_FRAMES):
@@ -728,6 +898,7 @@ def main(argv=None, stop_check=None):
                 return
 
             if hits >= MIN_SAMPLE_HITS and frame is not None:
+                security.audit("recording_start")
                 quit_requested = record_session(cap, frame, rec, sct, monitor,
                                                args, t0, stop_check=stop_check)
                 if quit_requested:
@@ -743,10 +914,9 @@ def main(argv=None, stop_check=None):
         if cap is not None:
             cap.release()
         cv2.destroyAllWindows()
-        try:
-            PID_FILE.unlink()
-        except OSError:
-            pass
+        security.clear_pid(PID_FILE, pid=os.getpid())
+        security.audit("monitor_stop")
+        security.write_state("stopped")
         print("[guard] exited")
 
 

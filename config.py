@@ -47,6 +47,20 @@ MODEL_URLS = {
         "models/face_recognition_sface/face_recognition_sface_2021dec.onnx",
 }
 
+# Pinned model integrity (security: refuse to load anything else).
+# Verified before every load; a mismatch quarantines the file and the
+# monitor falls back to body-only detection instead of trusting it.
+MODEL_SHA256 = {
+    YUNET_NAME:
+        "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+    SFACE_NAME:
+        "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+}
+MODEL_SIZES = {
+    YUNET_NAME: 232589,
+    SFACE_NAME: 38696353,
+}
+
 # ------------------------------------------------------------------ runtime
 STALE_SECONDS = 10.0        # stop recording this long after last stranger
 CYCLE_SECONDS = 5.0         # idle gap between camera samples

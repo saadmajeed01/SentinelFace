@@ -1,0 +1,76 @@
+# REPORT_06 — Test Coverage, Scanners & CI Pipeline
+
+**Scope:** `tests/`, `.github/workflows/ci.yml` · **Verdict:** PASS
+
+## 1. Requirement
+
+Security behavior must be regression-tested; SAST/SCA/secret scans and
+tests must run in CI on every push/PR; everything must run offline
+against temp paths with mocked hardware.
+
+## 2. Test suite (70 tests, all passing)
+
+| Suite | File | Tests | Covers |
+|---|---|---|---|
+| Existing functional | `tests/test_sentinelface.py` | 29 | config, owner roundtrip/threshold/merge, monitor thread, settings, GUI import/behavior, themes, model find/download, service class, autostart/permissions |
+| **New security** | `tests/test_security.py` | 41 | see below |
+
+New suite breakdown:
+
+- **`FailClosedAnalysisTests` (8)** — crashing detector/recognizer
+  never yields owner boxes; garbage frames never raise; `owner_score`
+  = -1.0 without recognizer; corrupt owner payload → fail closed;
+  `detection_ready()` is a bool.
+- **`OwnerEncryptionAtRestTests` (6)** — sealed-not-plaintext on disk,
+  roundtrip, ciphertext-tamper refusal, legacy migration to sealed,
+  one-shot erase (owner/snapshots/recordings gone, models kept).
+- **`ModelPinningTests` (7)** — missing/unpinned/wrong-size/wrong-hash
+  all refused; correct bytes pass; pins are 64-hex; `guard._verified_find`
+  refuses a tampered model file.
+- **`TamperResistantPidTests` (6)** — sealed PID roundtrip, plaintext
+  forgery detected **and discarded**, garbage → None, missing → None,
+  `clear_pid` ownership check.
+- **`AuditLogHygieneTests` (4)** — JSON-line format, basename-only
+  paths (no home dir in log), 120-char truncation, state heartbeat.
+- **`AclHardeningTests` (3)** — user+SYSTEM only, no Users/Everyone,
+  idempotency, missing path → False (MSIX-virtualized paths skip with
+  a reason).
+- **`CameraFailClosedTests` (4)** — no camera / no frames →
+  `RuntimeError`; `verify_face.py` exits non-zero for missing args and
+  bad images (subprocess).
+- **`ServiceHardeningTests` (2)** — SDDL is SY+BA only, never
+  IU/AU/BU/WD; `is_elevated()` bool (skips cleanly if pywin32 absent).
+- **`GuiSecuritySurfaceTests` (3)** — consent step, Erase All Data,
+  start/stop audit calls present in source.
+
+### Execution
+
+```
+QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
+→ Ran 70 tests in ~11 s — OK (exit 0)
+```
+
+**Dry-run discipline:** tests write only to `tempfile.mkdtemp()`
+sandboxes (patched `guard.*`/`security.*` paths); no camera, microphone
+or ffmpeg is opened; no `%LOCALAPPDATA%` app state or Program Files is
+modified. Expected ERROR/WARNING log lines during the run are the
+fail-closed branches being exercised.
+
+## 3. CI (`.github/workflows/ci.yml`, `windows-latest`)
+
+Job **test-and-scan**:
+1. `pip install -r requirements.txt` + bandit/pip-audit/detect-secrets/pyinstaller
+2. `python -m unittest discover -s tests -v` (fail → red)
+3. bandit → JSON report; **fails the build on any HIGH/CRITICAL**
+4. pip-audit against `requirements.txt` (any vuln → red)
+5. detect-secrets against `.secrets.baseline` (new secret → red)
+6. uploads `bandit_report.json` + `pip_audit_report.json` as artifacts
+
+Job **build** (after tests pass): PyInstaller `SentinelFace.spec` →
+uploads `dist/` artifact.
+
+## 4. Result
+
+**PASS** — 70/70 tests green locally; CI enforces the same tests plus
+zero-HIGH/CRITICAL SAST, clean SCA and clean secret scan on every
+push/PR.
