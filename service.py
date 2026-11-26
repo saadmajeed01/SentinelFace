@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 r"""
-SentinelFace Windows service — runs the duty-cycled monitor headlessly.
+SentinelFace Windows service — runs the continuous unknown-face monitor headlessly.
 
 Install / control (from an elevated Command Prompt):
 
@@ -18,7 +18,7 @@ Security hardening:
     monitoring cannot be switched off silently.
 
 The service uses the same guard.py engine as the GUI: no window, no console,
-camera off between samples, recordings in %LOCALAPPDATA%\SentinelFace.
+camera on while monitoring, recordings in %LOCALAPPDATA%\SentinelFace.
 """
 
 import os
@@ -63,8 +63,8 @@ SERVICE_SDDL = (
 SERVICE_NAME = "SentinelFaceMonitor"
 SERVICE_DISPLAY_NAME = "SentinelFace Monitor"
 SERVICE_DESCRIPTION = (
-    "SentinelFace face-aware duty-cycled monitor "
-    "(hidden, camera LED off between samples)"
+    "SentinelFace continuous unknown-face monitor "
+    "(camera remains on while monitoring)"
 )
 SERVICE_START_TYPES = ("manual", "auto", "delayed")
 DEFAULT_START_TYPE = "auto"
@@ -94,7 +94,7 @@ def install_service(startup=DEFAULT_START_TYPE, bin_path=None):
     exe = bin_path or sys.executable
     args = [exe] if getattr(sys, "frozen", False) else [exe, __file__]
     cmd = ["sc", "create", name, "start=", sc_start_value(startup),
-           "binPath=", " ".join(args)]
+           "binPath=", subprocess.list2cmdline(args)]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         if r.returncode != 0:

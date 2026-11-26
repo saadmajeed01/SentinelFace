@@ -60,6 +60,10 @@ def _run():
     if len(sys.argv) < 2:
         print("usage: python verify_face.py <stranger_image>")
         return 2
+    if cv2.imread(sys.argv[1]) is None:
+        print("FAIL: cannot read stranger image")
+        return 2
+    guard.initialize_models()
     if guard.OWNER_EMB is None or guard.FACE_REC is None:
         print("FAIL: owner face or models not loaded")
         return 2

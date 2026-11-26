@@ -1,3 +1,6 @@
+> Historical v2.0 report. Current behavior, validation and release gates are
+> documented in [AUDIT.md](AUDIT.md), [README.md](README.md) and [GONOGO.md](GONOGO.md).
+
 # REPORT_01 — Fail-Closed Error Handling
 
 **Scope:** `guard.py`, `verify_face.py` · **Date:** pre-launch QA · **Verdict:** PASS

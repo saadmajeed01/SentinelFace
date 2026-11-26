@@ -10,7 +10,6 @@ DEFAULTS = {
     "sensitivity": 0.34,
     "audio_alerts": True,
     "visual_alerts": True,
-    "cycle_seconds": config.CYCLE_SECONDS,
     "stale_seconds": config.STALE_SECONDS,
     "auto_start": False,
     "theme": "system",
@@ -49,12 +48,9 @@ def validate_settings(data):
     data = data if isinstance(data, dict) else {}
     return {
         "sensitivity": round(_as_number(
-            data.get("sensitivity", DEFAULTS["sensitivity"]), 0.34, 0.25, 0.42), 3),
+            data.get("sensitivity", DEFAULTS["sensitivity"]), 0.34, 0.25, 0.45), 3),
         "audio_alerts": _as_bool(data.get("audio_alerts"), True),
         "visual_alerts": _as_bool(data.get("visual_alerts"), True),
-        "cycle_seconds": _as_number(
-            data.get("cycle_seconds", config.CYCLE_SECONDS),
-            config.CYCLE_SECONDS, 1.0, 60.0),
         "stale_seconds": _as_number(
             data.get("stale_seconds", config.STALE_SECONDS),
             config.STALE_SECONDS, 3.0, 120.0),
@@ -82,15 +78,6 @@ def load_settings():
 
 def save_settings(data):
     safe = validate_settings(data)
-    try:
-        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-            json.dump(safe, f, indent=2)
-        try:
-            import security
-            security.harden(SETTINGS_PATH)
-        except Exception:
-            pass
-    except Exception:
-        pass
+    import security
+    security.atomic_write(SETTINGS_PATH, json.dumps(safe, indent=2).encode('utf-8'))
     return safe

@@ -1,3 +1,6 @@
+> Historical v2.0 report. Current behavior, validation and release gates are
+> documented in [AUDIT.md](AUDIT.md), [README.md](README.md) and [GONOGO.md](GONOGO.md).
+
 # REPORT_03 — Model Integrity Pinning & Static/Dependency/Secret Scans
 
 **Scope:** `config.py`, `guard.py`, `security.py` + scanner pipeline · **Verdict:** PASS

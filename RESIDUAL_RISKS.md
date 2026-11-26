@@ -1,32 +1,29 @@
-# SentinelFace v2.0 — Residual Risks (accepted)
+# Residual risks and deployment limits
 
-These are the risks that remain after the pre-launch QA program. None
-is a launch blocker; each has a mitigation and an owner action.
+Updated 2026-11-26. These are disclosures, **not blanket risk acceptances**.
+See [GONOGO.md](GONOGO.md) for required release gates.
 
-| # | Risk | Severity | Likelihood | Mitigation in place | Residual / follow-up |
-|---|---|---|---|---|---|
-| R1 | **Installer is unsigned** (no code-signing cert) → SmartScreen warning, and no cryptographic binding of the binary to this repo | Medium | High (every install) | Release asset served only from the GitHub Releases page; README documents the exact `/releases/download/…` URL and warns about 404 `/blob/…` links | **Pre-2.1:** obtain an Authenticode cert (or sign with Azure Trusted Signing) and publish SHA-256 of `SentinelFace_Setup.exe` in the release notes |
-| R2 | **First-run model download (HTTPS) before pin verification** — an attacker who can MITM the first fetch can only cause a *failed* download (bytes are checked against the pinned SHA-256 and discarded), never code execution | Low | Low | Compile-time URLs; size + SHA-256 verified before load; tampered file deleted and re-fetched; body-only fallback if unavailable | Optional: ship models inside the installer (already ~292 MB) to eliminate first-run fetch entirely |
-| R3 | **Local attacker with same Windows account** can read recordings/snapshots (ACL-protected but not encrypted) and could stop the GUI monitor | Medium | Low (requires existing access to the account) | DPAPI protects the *biometric* PII; media files are ACL'd to owner+SYSTEM; service stop requires Administrators; audit log records start/stop | Pre-2.1 option: encrypt `Recordings\`/`snapshots\` with DPAPI-wrapped keys (performance cost on video writes) |
-| R4 | **MSIX (Store Python) virtualization** prevents ACL verification on `%LOCALAPPDATA%` in this dev environment | Low | Certain in dev only | Detected and skipped explicitly (`_system_sees`); encryption remains primary protection; ACL tests self-skip with a reason | Re-run `AclHardeningTests` on a non-Store Python (CI `windows-latest` uses python.org build → ACL assertions execute for real) |
-| R5 | **Biometric data breach = irrevocable** (faces cannot be reissued) | Medium | Low | DPAPI per-user seal; no pickle; no network egress; one-shot erase; consent gate | Documented in `PRIVACY.md`; user education in README |
-| R6 | **Audit log is local and append-only but not hash-chained** — a same-account attacker could truncate it | Low | Low | ACL-hardened file; tamper-evident events for lifecycle/model/erase actions | Pre-2.1: hash-chain audit lines (prev-hash field) for stronger tamper evidence |
-| R7 | **Dependency supply chain** — pins exist for opencv/numpy but not a full lockfile/hashes | Low | Low | `requirements.txt` upper-bound pins; pip-audit clean in CI on every push | Adopt `pip-compile --generate-hashes` or `uv.lock` before 2.1 |
-| R8 | **Bandit LOW findings** (subprocess, try/except/pass) — 26 accepted | Low | Low | Each triaged in `REPORT_03`: fixed argv lists, no `shell=True`, silent paths fail *closed* | Re-triage on each bandit upgrade |
-| R9 | **No runtime EDR/antivirus validation** on the packaged exe (heuristics may flag PyInstaller binaries) | Low | Medium | N/A in this environment | Submit to VirusTotal / Microsoft prior to release; consider a PyInstaller build with a signed bootloader |
-| R10 | **Camera absence in QA env** — real-device enrollment/recording paths validated only via mocks | Low | N/A | Mocked/dry-run coverage of error paths (70 tests); no hardware touched by design | Run the manual test plan in `README` on one physical laptop before tagging the release |
+| Risk | Current mitigation / required follow-up |
+|---|---|
+| No physical camera or Windows host in this workspace | Automated camera/model observations and real local AVI writing are tested; run Windows/physical-camera gates before release. No accuracy, CPU/FPS or false-accept benchmark is claimed. |
+| Pinned ONNX model bytes unavailable on this restricted-network host | Import/startup and missing-model errors are tested. Actual YuNet/SFace end-to-end inference needs verified model files. Do not treat mocked inference as model validation. |
+| Earlier enrollment used artificial landmarks | Existing encrypted SFace data remains readable, but incorrectly captured vectors cannot be repaired automatically. Replace unreliable identities through Manage Faces; new capture uses genuine landmarks. |
+| False recognition and missed faces | Configurable cosine threshold, real aligned samples, quality gates, detector threshold and temporal confirmation. Validate under actual lighting, pose, occlusion and camera conditions. No biometric method is error-free. |
+| Photos/video replay can spoof a trusted face | YuNet/SFace provide no liveness or presentation-attack detection. Do not use as authentication or the sole security control. |
+| Spatial track loss/crossings | One-to-one IoU tracking, three-second gap grace and scene cooldown. Long gaps, rapid movement or crossings may produce a new track; a different person occupying the same box may be associated with an existing track. Unknown tracks are not persistent biometric identities. |
+| Scene cooldown delays new arrivals | Twenty-second event cooldown groups events globally. A new person entering during cooldown may be delayed, although analysis continues and confirmed unknowns sustain an existing recording. |
+| Continuous camera changes privacy expectations | Camera/LED remain on during monitoring; dashboard, README and privacy notice disclose it. Stop explicitly when not authorized to capture. |
+| Screen/audio capture and bystander consent | Starting monitoring automatically permits event-triggered screen/microphone recording when available. Obtain required consent; enrollment consent alone is insufficient. |
+| Media at rest is not encrypted | Embeddings/names use per-user DPAPI; media and thumbnails use owner/SYSTEM ACLs only. Consider BitLocker; a same-account attacker can read media or stop the GUI. |
+| Unbounded recording disk retention | Media is user-managed, without automatic cleanup. Audio memory is capped at 15 minutes, but long video sessions consume disk. Monitor space and establish retention policy; failed writers/snapshot saves surface errors. |
+| Windows service separation | LocalSystem cannot automatically use interactive-user DPAPI/profile data. Session 0 screen capture may be unavailable. Prefer per-user startup; never let separate processes fight for one camera. |
+| Driver and encoder shutdown latency | Cooperative cancellation avoids destroying live threads. Driver opens/reads and ffmpeg finalization may delay completion; GUI stop stays asynchronous, quit waits for safety. ffmpeg calls are bounded to 120 seconds. |
+| Missing microphone/desktop/encoder | Camera monitoring continues without screen access (black screen stream) or microphone. Failed mux retains AVI/WAV. Validate actual packaged media playback. |
+| No signed Windows release produced here | Linux development bundle is not a Windows installer or Authenticode-signed artifact. Build/sign/test on Windows and publish hashes before distribution. |
+| Local logs are not tamper-proof | Audit metadata is sanitized; same-account attackers can modify/delete local logs. Diagnostic logs may expose local paths, but not face vectors/media. |
+| Dependency resolution is not fully reproducible | OpenCV is exactly pinned and core libraries have major/minor bounds; there is no full transitive hash lockfile. Advisory scanning should be repeated for every release and Windows-specific dependencies. |
+| MSIX Python filesystem virtualization | ACL tooling may not see virtualized paths; DPAPI saves remain mandatory. Validate ACLs with the actual Windows runtime/installer. |
 
-**Accepted-by:** pre-launch QA review · **Review date:** re-evaluate at
-v2.1 (R1, R2, R6, R7 are the scheduled follow-ups).
-
-## Addendum (final iteration)
-
-| # | Risk | Severity | Owner / due | Mitigation / next step |
-|---|---|---|---|---|
-| R11 | **Code signing** — release binary is unsigned (SmartScreen warning); no certificate available in this environment | Medium | Release engineering / v2.1 | Sign with Authenticode (Azure Trusted Signing or EV cert), publish SHA-256 in release notes; signed-release checklist documented in `REPORT_03` |
-| R12 | **No physical camera in QA host** — enrollment/recording verified with mocks only | Low | QA / release day | Run README manual test plan on one Windows laptop with a real webcam/mic; no code blocker |
-| R13 | **Face liveness / photo spoof** — SFace embeddings cannot distinguish a printed photo from a live face | Medium | Product / v2.1 roadmap | Document limitation; consider depth/PAD checks in a future release |
-| R14 | **Installer auto-download of VC++ runtime** only activates when release engineering supplies a verified `SF_VC_REDIST_SHA256`; otherwise installation is blocked with the official link (fail closed, never executes unverified binaries) | Low | Release engineering / v2.1 | Configure and verify the hash in CI before enabling auto-download |
-| R15 | **MSIX-virtualized `%LOCALAPPDATA%`** hides ACL verification from `icacls` in the Store Python dev environment | Low | QA / ongoing | CI uses python.org build on windows-latest where ACL assertions execute; encryption remains primary protection |
-| R16 | **Two-party-consent jurisdictions** — recording other people may require their consent | Medium (legal) | Product / documentation | Prominent privacy notice in README and consent gate at enrollment; users must know local law |
-| R17 | **Stale installed builds** — screenshots from older installers show UI/bugs already fixed in source (face-count stepper, registry-write Enable Now, erase failure) | Medium | QA / release | Reinstall from the current release asset (SHA-256 `48a6855d4d283d1742e0af5d4932f07e03955c86ab45242f523185069c427585`); CI builds are the only supported source of release binaries |
+Historical `REPORT_01`–`REPORT_06` describe earlier work and are retained for
+traceability. Their old test counts, performance results, duty-cycle claims
+and launch conclusions are not evidence for the current source revision.

@@ -1,108 +1,95 @@
-# SentinelFace — Privacy & Data Retention
+# SentinelFace — Privacy and local data retention
 
-**Effective:** v2.0 · **Owner:** SentinelFace maintainer · **Scope:** all
-personal data collected by SentinelFace on the local Windows machine.
+Updated 2026-11-26 for continuous unknown-face monitoring. This document
+supersedes earlier duty-cycle and automatic-pose descriptions.
 
-SentinelFace is a *local-only* security monitor. It has no cloud backend,
-no telemetry, and no network transmission of personal data. Everything
-below stays on the device.
+## What runs and when
 
----
+The camera remains **on continuously while monitoring**. Detection and
+recognition run on-device. Positively recognized enrolled faces do not
+create unknown-face alerts. Confirmed unknown faces can automatically start
+**camera video, screen recording and microphone audio**, when available.
+One snapshot is stored per event, with confirmation/tracking/cooldown rules
+to avoid frame-by-frame duplicates. Stop monitoring to release the camera.
 
-## 1. What is collected
+Enrollment requires consent before camera startup. Add Face captures one
+person's actual face and stores real SFace embeddings. The preview contains
+only that face crop or the actual camera capture; no synthetic sample faces
+are used. Enrollment is optional; without enrolled people, every sufficiently
+confirmed detected face is unknown.
 
-| Data | What it is | Where it lives | Encrypted? |
-|---|---|---|---|
-| **Face embeddings** | Numeric vectors derived from your face photos (128-float per sample) | `%LOCALAPPDATA%\SentinelFace\owner.npz` | **Yes — DPAPI (Windows data protection), sealed per-user** |
-| **Face labels** | Display names you type during enrollment | same `owner.npz` | Yes (inside the sealed payload) |
-| **Intruder snapshots** | JPEG frames when an unknown person is detected | `%LOCALAPPDATA%\SentinelFace\snapshots\` | File ACL only (images are not encryptable at rest by design — see §5) |
-| **Recordings** | MP4 (video + microphone audio) of detection events | `%LOCALAPPDATA%\SentinelFace\Recordings\` | File ACL only |
-| **Audit log** | Short event codes (`monitor_start_requested`, `erase_user_data`, …) — **no paths, no secrets, no images, no audio** | `%LOCALAPPDATA%\SentinelFace\audit.log` | File ACL only |
+Use only on equipment you are authorized to monitor and obtain all consent
+required by local law, including recording bystanders, screen contents and
+conversations. Enrollment consent is not a substitute for recording consent.
 
-**Never collected:** keystrokes, screen contents (beyond optional
-recording the user explicitly starts), contacts, location, identifiers
-sent off-device.
+## Local data
 
-## 2. Legal basis / consent
+All data is under `%LOCALAPPDATA%\SentinelFace` for the account running the
+process. There is no cloud account, telemetry, biometric upload or backend.
 
-- Enrollment shows a **consent gate** before any capture starts
-  ("I consent to capturing and storing face embeddings on this device").
-  No frames are captured until the box is checked; consent is audited
-  (`enrollment_consent_given`).
-- Consent can be withdrawn at any time with **Manage Faces → Erase All
-  Data…**, which deletes embeddings, labels, snapshots, recordings and
-  the audit trail in one action (§4).
-
-## 3. Retention
-
-| Data | Default retention | How it ends |
+| Data | Location | Protection |
 |---|---|---|
-| Face embeddings / labels | Until the user erases them | Erase All Data, or uninstall (installer removes data only if the user opts in) |
-| Recordings & snapshots | Until the user deletes them | Manual delete, Erase All Data, or uninstall with data removal |
-| Audit log | Rotated/appended locally; erased by Erase All Data | Erase All Data |
-| guard.pid / state.json | Ephemeral (runtime only) | Overwritten each run |
+| Face embeddings, names, person IDs and model identifier | `owner.npz` | Windows per-user DPAPI encryption plus ACL |
+| Enrollment face crops | `faces/person_<id>.png` | User/SYSTEM file ACL; **not encrypted** |
+| Unknown-event camera snapshots | `snapshots/` | ACL; **not encrypted** |
+| Camera/screen video and microphone audio | `Recordings/` | ACL; **not encrypted** |
+| Recognition/camera/theme/startup preferences | `settings.json` | Validated, atomic writes and ACL |
+| Audit/lifecycle/diagnostic information | `audit.log`, `guard.log`, `sentinel.log`, `state.json`, PID files | Local files, ACL hardening |
 
-There is **no automatic upload and no off-device copy** — retention is
-entirely under the local user's control.
+Recordings contain screen contents even though screen capture is not used
+for recognition. Audio/video muxing uses the bundled local ffmpeg process;
+failed muxing retains originals. The audio buffer has a 15-minute memory cap.
 
-## 4. Data-subject deletion (one-shot erase)
+Biometric save fails if DPAPI encryption fails; there is no plaintext save
+fallback. Compatible legacy NPZ data is retained and migration to encryption
+is attempted. Legacy pickle/object labels are never unpickled: unsafe labels
+may be dropped while usable embeddings are retained. Existing embeddings
+from the earlier synthetic-landmark implementation remain readable, but may
+need replacement if they do not recognize reliably; no data format can
+repair incorrectly captured facial landmarks retroactively.
 
-`security.erase_user_data()` removes, in a single audited operation:
+DPAPI ties data to the Windows account. A LocalSystem service does not use
+the interactive user's profile/keys automatically. Microsoft Store Python
+path virtualization can prevent external ACL tooling from verifying files;
+DPAPI remains required for saves.
 
-- `owner.npz` (embeddings + labels) and any legacy plaintext copy in
-  `%USERPROFILE%\SecurityCam\`
-- all of `Recordings\`, `snapshots\`, `faces\`
-- `guard.log`, `sentinel.log`, `state.json`, `guard.pid`, `sentinel.pid`
+## Retention and deletion
 
-Anything that *cannot* be deleted is reported in the result (`failed`
-list) rather than silently kept. The models (`*.onnx`, non-personal) are
-retained by default. An `erase_user_data` audit event is appended.
+There is **no automatic media retention deadline or disk-space cleanup**.
+Recordings, snapshots, face crops and logs remain until removed by the user.
+Monitor available space. Disabling alerts does not disable event recording;
+stop monitoring to stop capture.
 
-## 5. Protection at rest
+- **Manage Faces → Remove Selected / Remove All** removes enrollment and
+  associated optional thumbnails, while retaining recordings.
+- **Rename** changes the encrypted display label without replacing samples.
+- **Erase All Data…** requests deletion of enrollment, thumbnails, recordings,
+  snapshots, logs and runtime state after two confirmations. Models and
+  non-biometric preferences are retained. A fresh minimal erasure audit event
+  may be created; locked files or incomplete cleanup are reported.
+- Windows backups, external copies and filesystem recovery are outside this
+  application's control. File deletion is not a guarantee of secure wiping.
 
-- **Biometric PII (owner.npz)** is sealed with **Windows DPAPI** —
-  ciphertext is unreadable without the same Windows account. A
-  plaintext write is impossible: sealing errors abort the save
-  (fail closed). Legacy plaintext files are re-sealed on first load.
-- **Directories** (`Recordings\`, `snapshots\`, `faces\`) and data files
-  get NTFS ACLs restricted to **the current user + SYSTEM** (inheritance
-  off), so other local accounts cannot read them.
-- On Microsoft Store (MSIX) Python, `%LOCALAPPDATA%` writes are
-  virtualized into a per-user package overlay; ACL tooling cannot see
-  those paths, so ACL hardening is skipped there (detected, not
-  silently failed) — encryption remains the primary protection.
+The GUI stops monitoring before face management or erasure to avoid racing
+open files. Separately running service/CLI instances must also be stopped.
 
-## 6. Logging hygiene
+## Logs and network
 
-- Audit entries are short JSON lines: UTC timestamp, event code,
-  sanitized scalars only. `Path` values are reduced to the file
-  **name** (never an absolute user path); strings are truncated to
-  120 chars.
-- No image, audio, frame or embedding data is ever written to a log.
-- The monitor log records state transitions and error reasons, not
-  content.
+Application code does not log face embeddings, images, raw audio or face
+names. Audit fields are short scalar event metadata; Path objects are reduced
+to basenames and strings truncated. Diagnostic errors may include local code
+or recording paths. Logs are local and are **not tamper-proof** against an
+attacker using the same Windows account.
 
-## 7. Network activity
+Network activity is limited to allowlisted prerequisite/model downloads.
+Model files are SHA-256-pinned before loading and at packaging time. Missing
+models block monitoring rather than falling back to body-triggered alerts.
+No personal capture is transmitted by the application.
 
-The only network use is **downloading the two OpenCV face models** on
-first run, and each download is verified against a **pinned SHA-256**
-before it can be loaded; mismatched files are refused and discarded.
-No personal data ever leaves the machine.
+## Limits
 
-## 8. Your rights (local exercise)
-
-1. **Access** — `owner.npz` is readable only by your Windows account
-   (DPAPI). Use Manage Faces to view enrolled labels.
-2. **Rectification** — re-run enrollment to add/correct samples; adjust
-   the threshold in Settings.
-
-### Final-iteration note
-
-- Enrollment thumbnails in `faces\` are now **cropped face regions only**,
-  never full camera frames with background; each wizard run adds exactly
-  one face and all embeddings remain DPAPI-sealed in `owner.npz`.
-- `settings.json` holds no personal identifiers and is validated/clamped on
-  load and save; it is ACL-hardened like the other local data files.
-3. **Erasure** — Manage Faces → *Erase All Data…* (§4).
-4. **Objection/withdrawal** — uncheck autostart, stop the monitor, or
-   erase data; no further processing occurs.
+Recognition can make mistakes. Unknown tracks use short-lived spatial
+association, not persistent identification; detection failures, occlusion,
+re-entry, crossings and lighting changes may affect events. There is no
+liveness/anti-spoofing guarantee. See [RESIDUAL_RISKS.md](RESIDUAL_RISKS.md)
+and [AUDIT.md](AUDIT.md) before deployment.

@@ -27,6 +27,7 @@ if _ROOT not in sys.path:
 
 import numpy as np
 
+from tests import support
 import config
 import guard
 import security
@@ -103,7 +104,7 @@ class FailClosedAnalysisTests(unittest.TestCase):
         # land in triggers (record it), never in owners (ignore it).
         class _OneFace(_BoomDetector):
             def detect(self, frame):
-                row = np.array([[10, 10, 50, 50, 0.9, 0, 0, 0, 0, 0, 0, 0, 0]],
+                row = np.array([[10, 10, 50, 50] + [20, 20] * 5 + [0.95]],
                                dtype=np.float32)
                 return 0.9, row
 
@@ -162,7 +163,7 @@ class OwnerEncryptionAtRestTests(TempSandbox):
         import enroll
         emb = np.random.default_rng(3).random((3, 16)).astype("float32")
         people = np.zeros(3, dtype=np.int16)
-        return enroll._write_owner(emb, people, names=list(names))
+        return enroll._write_owner(emb, people, names=[names[0]] * len(people))
 
     def test_owner_file_is_sealed_not_plaintext(self):
         self._write()
@@ -176,7 +177,7 @@ class OwnerEncryptionAtRestTests(TempSandbox):
         self._write(("SealedName",))
         data = enroll.load_owner()
         self.assertIsNotNone(data)
-        self.assertEqual(list(data["names"]), ["SealedName"])
+        self.assertEqual(list(data["names"]), ["SealedName"] * 3)
         self.assertEqual(data["embeddings"].shape, (3, 16))
 
     def test_tampered_owner_file_is_refused(self):
@@ -455,7 +456,7 @@ class GuiSecuritySurfaceTests(unittest.TestCase):
         src = (Path(_ROOT) / "gui" / "enrollment_wizard.py").read_text(
             encoding="utf-8")
         self.assertIn("consent", src.lower())
-        self.assertIn("I consent to capturing", src)
+        self.assertIn("I consent to local biometric", src)
 
     def test_face_manager_offers_erase_all_data(self):
         src = (Path(_ROOT) / "gui" / "face_manager.py").read_text(
@@ -466,8 +467,8 @@ class GuiSecuritySurfaceTests(unittest.TestCase):
     def test_main_window_audits_monitor_start_stop(self):
         src = (Path(_ROOT) / "gui" / "main_window.py").read_text(
             encoding="utf-8")
-        self.assertIn('audit("monitor_start_requested"', src)
-        self.assertIn('audit("monitor_stop_requested"', src)
+        self.assertIn("audit('monitor_start_requested'", src)
+        self.assertIn("audit('monitor_stop_requested'", src)
 
 
 if __name__ == "__main__":

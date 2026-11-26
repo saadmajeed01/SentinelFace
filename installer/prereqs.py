@@ -164,7 +164,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Check SentinelFace prerequisites")
     ap.add_argument("--dry-run", action="store_true",
                     help="inspect the machine and print JSON, change nothing")
-    args = ap.parse_args(argv)
+    ap.parse_args(argv)
     results = check_prerequisites()
     print(json_results(results))
     return 0 if not blocking_names(results) else 2

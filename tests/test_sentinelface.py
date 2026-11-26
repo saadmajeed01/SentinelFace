@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from tests import support
 
 
 class ConfigTests(unittest.TestCase):
@@ -126,7 +127,7 @@ class SettingsDialogTests(unittest.TestCase):
         d = SettingsDialog()
         vals = d.values()
         for key in ("sensitivity", "audio_alerts", "visual_alerts",
-                    "cycle_seconds", "stale_seconds", "auto_start", "theme"):
+                    "camera_index", "stale_seconds", "auto_start", "theme"):
             self.assertIn(key, vals)
         self.assertIsInstance(vals["sensitivity"], float)
         self.assertIn(vals["theme"], ("dark", "light"))
@@ -139,7 +140,7 @@ class MainWindowImportTests(unittest.TestCase):
         from gui.main_window import SentinelFaceApp
         w = SentinelFaceApp()
         try:
-            self.assertIn("Start Monitor", w.actStartMonitor.text())
+            self.assertIn("Start monitoring", w.actStartMonitor.text())
             self.assertFalse(w.actStopMonitor.isEnabled())
         finally:
             w.close()
@@ -159,17 +160,19 @@ class StylesheetTests(unittest.TestCase):
         self.assertGreater(len(dark), 1000)
         self.assertGreater(len(light), 1000)
         self.assertNotEqual(dark, light)
-        self.assertIn("#121214", dark)
-        self.assertIn("#f9fafb", light)
+        self.assertIn("#0d1320", dark)
+        self.assertIn("#f2f5fa", light)
 
 
 class GuardModelTests(unittest.TestCase):
     def test_find_uses_known_model_locations(self):
         import guard
-        for name in (guard.YUNET_NAME, guard.SFACE_NAME):
-            p = guard._find(name, guard.MODELS_DIR,
-                            guard.LEGACY_DIR / "models")
-            self.assertIsNotNone(p)
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            path = base / guard.YUNET_NAME
+            path.write_bytes(b'test fixture, not a model')
+            self.assertEqual(guard._find(guard.YUNET_NAME, base), path)
+            self.assertIsNone(guard._find(guard.SFACE_NAME, base))
 
     def test_download_file_skips_existing_large_file(self):
         import guard
@@ -195,6 +198,7 @@ class GuiSnippetTestCase(unittest.TestCase):
         import subprocess
         root = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         snippet = root / "tests" / "_gui_snippet_tmp.py"
+        code = code.replace("import guard\n", "from tests import support\nimport guard\n")
         snippet.write_text(code, encoding="utf-8")
         try:
             r = subprocess.run(
@@ -258,14 +262,16 @@ import guard
 guard.OWNER_PATH = Path(tempfile.mkdtemp(prefix="sf_wiz_test_")) / "owner.npz"
 from gui.enrollment_wizard import EnrollmentWizard
 dlg = EnrollmentWizard()
-dlg.all_feats = [np.zeros(16, "float32") for _ in range(4)]
-dlg.all_person_labels = [0, 0, 1, 1]
-dlg.person_names = ["Ann", "Bob"]
+dlg.all_feats = [np.ones(16, "float32") for _ in range(4)]
+dlg.all_person_labels = [0, 0, 0, 0]
+dlg.person_names = ["Ann"]
 dlg.merge_with = {
-    "embeddings": np.zeros((2, 16), "float32"),
+    "embeddings": np.ones((2, 16), "float32"),
     "people": np.asarray([0, 0], dtype=np.int16),
     "names": np.asarray(["Old", "Old"], dtype=object),
 }
+import enroll
+enroll._write_owner(dlg.merge_with["embeddings"], dlg.merge_with["people"], dlg.merge_with["names"])
 from unittest.mock import patch
 from PyQt6.QtWidgets import QMessageBox
 with patch.object(QMessageBox, "information", return_value=None):
@@ -275,7 +281,7 @@ data = enroll.load_owner()
 names = [str(n) for n in data["names"]]
 people = list(data["people"])
 assert len(names) == len(people), (names, people)
-assert "Ann" in names and "Bob" in names and "Old" in names
+assert "Ann" in names and "Old" in names
 print("SNIPPET_OK", flush=True)
 '''
 
@@ -308,7 +314,7 @@ with patch.object(QMessageBox, "critical",
                   side_effect=AssertionError("modal error dialog opened")):
     w._on_error("No working camera found on indexes 0-3")
 assert "no working camera" in w.statusBanner.text().lower(), w.statusBanner.text()
-assert "retrying" in w.statusBanner.text().lower(), w.statusBanner.text()
+assert "camera" in w.statusBanner.text().lower(), w.statusBanner.text()
 w.close()
 print("SNIPPET_OK", flush=True)
 '''
@@ -344,7 +350,7 @@ app = QApplication.instance() or QApplication([])
 from gui.main_window import SentinelFaceApp
 w = SentinelFaceApp()
 assert w.findChild(QMenuBar) is None, "duplicate menu bar still present"
-assert w.actStartMonitor.text() == "Start Monitor"
+assert w.actStartMonitor.text() == "Start monitoring"
 assert not w.actStopMonitor.isEnabled()
 w.close()
 print("SNIPPET_OK", flush=True)

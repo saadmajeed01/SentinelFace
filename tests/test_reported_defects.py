@@ -19,6 +19,7 @@ if str(_ROOT) not in sys.path:
 
 import numpy as np
 
+from tests import support
 import config
 import guard
 import enroll
@@ -31,7 +32,8 @@ class EnableNowSettingsTests(unittest.TestCase):
         from gui import permissions
         with mock.patch.object(permissions, "desktop_camera_state",
                                return_value="denied"), \
-             mock.patch("os.startfile") as startfile, \
+             mock.patch("os.startfile", create=True) as startfile, \
+             mock.patch.dict(sys.modules, {"winreg": mock.MagicMock()}), \
              mock.patch("winreg.SetValueEx") as setval:
             ok, msg = permissions.enable_camera_access()
         self.assertFalse(ok)
@@ -41,7 +43,7 @@ class EnableNowSettingsTests(unittest.TestCase):
 
     def test_microphone_settings_uri(self):
         from gui import permissions
-        with mock.patch("os.startfile") as startfile:
+        with mock.patch("os.startfile", create=True) as startfile:
             permissions.open_microphone_settings()
         startfile.assert_called_once_with("ms-settings:privacy-microphone")
 
@@ -191,108 +193,8 @@ class EraseAndRemoveTests(unittest.TestCase):
 
 
 # ----------------------------------- 4. duty cycle + trained-face no record
-class DutyCycleAndOwnershipTests(unittest.TestCase):
-    def test_camera_closed_between_samples(self):
-        from gui.monitor_thread import MonitorThread
-        t = MonitorThread()
-        cap = mock.MagicMock()
-        cap.isOpened.return_value = True
-        cap.read.return_value = (True, np.zeros((32, 32, 3), np.uint8))
-        releases = []
-        cap.release.side_effect = lambda: releases.append(1)
-        opens = []
-
-        def fake_open(idx):
-            opens.append(idx)
-            if len(opens) >= 2:
-                t._running = False
-            return cap, idx
-
-        t._running = True
-        with mock.patch.object(guard, "open_camera", side_effect=fake_open), \
-             mock.patch.object(guard, "analyze", return_value=([], [], [])), \
-             mock.patch("time.sleep", return_value=None), \
-             mock.patch("mss.MSS") as sct, \
-             mock.patch.object(guard, "Recorder"):
-            sct.return_value.monitors = [None, {"left": 0, "top": 0,
-                                                "width": 100, "height": 100}]
-            t._loop()
-        self.assertGreaterEqual(len(opens), 2)
-        self.assertGreaterEqual(len(releases), len(opens) - 1)
-
-    def test_trained_face_never_records(self):
-        from gui.monitor_thread import MonitorThread
-        t = MonitorThread()
-        cap = mock.MagicMock()
-        cap.isOpened.return_value = True
-        cap.read.return_value = (True, np.zeros((32, 32, 3), np.uint8))
-        t._running = True
-        t._duration = 0.001
-        recorded = []
-        with mock.patch.object(guard, "open_camera", return_value=(cap, 0)), \
-             mock.patch.object(guard, "analyze",
-                               return_value=([], [(0, 0, 10, 10)], [])), \
-             mock.patch.object(t, "_record_session",
-                               side_effect=lambda *a: recorded.append(1)), \
-             mock.patch("time.sleep", return_value=None), \
-             mock.patch("mss.MSS") as sct, \
-             mock.patch.object(guard, "Recorder"):
-            sct.return_value.monitors = [None, {"left": 0, "top": 0,
-                                                "width": 100, "height": 100}]
-            t._loop()
-        self.assertEqual(recorded, [], "trained face must never start recording")
-
-    def test_unknown_face_records_and_stops_after_stale(self):
-        from gui.monitor_thread import MonitorThread
-        t = MonitorThread()
-        cap = mock.MagicMock()
-        cap.isOpened.return_value = True
-        cap.read.return_value = (True, np.zeros((32, 32, 3), np.uint8))
-        t._running = True
-        t._duration = 0.0
-        opened = []
-
-        def fake_open(idx):
-            opened.append(idx)
-            if len(opened) >= 2:
-                t._running = False
-            return cap, idx
-
-        started = []
-        with mock.patch.object(guard, "open_camera", side_effect=fake_open), \
-             mock.patch.object(guard, "analyze",
-                               return_value=([(0, 0, 10, 10)], [], [])), \
-             mock.patch.object(t, "_record_session",
-                               side_effect=lambda *a: started.append(1)), \
-             mock.patch("time.sleep", return_value=None), \
-             mock.patch("mss.MSS") as sct, \
-             mock.patch.object(guard, "Recorder"):
-            sct.return_value.monitors = [None, {"left": 0, "top": 0,
-                                                "width": 100, "height": 100}]
-            t._loop()
-        self.assertTrue(started, "unknown face must start recording")
-
-    def test_stop_after_stale_seconds(self):
-        from gui.monitor_thread import MonitorThread
-        t = MonitorThread()
-        rec = mock.MagicMock()
-        rec.started = 100.0
-        rec.session_dir = Path(tempfile.gettempdir())
-        t._running = True
-        now = [100.0]
-
-        def fake_time():
-            now[0] += 1.0
-            return now[0]
-
-        cap = mock.MagicMock()
-        cap.read.return_value = (True, np.zeros((8, 8, 3), np.uint8))
-        with mock.patch("time.time", side_effect=fake_time), \
-             mock.patch.object(guard, "analyze", return_value=([], [], [])), \
-             mock.patch.object(guard, "save_intruder_snapshot"):
-            t._record_session(cap, np.zeros((8, 8, 3), np.uint8),
-                              rec, mock.MagicMock(), {}, 0.0)
-        self.assertTrue(rec.stop.called)
+# Continuous-engine ownership, stale timeout and cleanup are exercised in
+# test_monitoring.py. Duty-cycling is intentionally no longer supported.
 
 
 # ---------------------------------------------- 5. enrollment UI smoke/bounds
