@@ -348,6 +348,7 @@ jobs:
     # warns about Windows SmartScreen until a signing certificate is configured.
     needs: [build, verify-clean-machine]
     if: >-
+      always() &&
       startsWith(github.ref, 'refs/tags/SentinelFace-') &&
       (needs['verify-clean-machine'].result == 'success' || needs['verify-clean-machine'].result == 'skipped')
     permissions:
