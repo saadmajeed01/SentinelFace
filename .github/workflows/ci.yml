@@ -35,7 +35,8 @@ jobs:
       - name: Run unit tests (fail-closed + security suite)
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest discover -s tests -v
+          PYTHONUTF8: "1"
+        run: python installer/run_tests.py
 
       # ----------------------------------------------------------------- SAST
       # Fail on HIGH/CRITICAL severity findings (LOW/MEDIUM are tracked
