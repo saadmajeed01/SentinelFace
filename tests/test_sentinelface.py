@@ -18,6 +18,7 @@ if _ROOT not in sys.path:
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from tests import support
@@ -171,8 +172,12 @@ class GuardModelTests(unittest.TestCase):
             base = Path(folder)
             path = base / guard.YUNET_NAME
             path.write_bytes(b'test fixture, not a model')
-            self.assertEqual(guard._find(guard.YUNET_NAME, base), path)
-            self.assertIsNone(guard._find(guard.SFACE_NAME, base))
+            # Isolate the source-tree fallback: CI fetches real models into
+            # ./models before tests run, so an unpatched _find() would locate
+            # SFace there even though it is absent from `base`.
+            with mock.patch.object(guard, "__file__", str(base / "guard.py")):
+                self.assertEqual(guard._find(guard.YUNET_NAME, base), path)
+                self.assertIsNone(guard._find(guard.SFACE_NAME, base))
 
     def test_download_file_skips_existing_large_file(self):
         import guard
