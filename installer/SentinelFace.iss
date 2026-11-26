@@ -50,8 +50,8 @@ Name: "{autodesktop}\SentinelFace"; Filename: "{app}\SentinelFace.exe"; WorkingD
 Name: "{userstartup}\SentinelFace"; Filename: "{app}\SentinelFace.exe"; Parameters: "--monitor"; WorkingDir: "{app}"; IconFilename: "{app}\SentinelFace.exe"; Tasks: startup
 
 [Registry]
-Root: HKLM; Subkey: "Software\SentinelFace"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"
-Root: HKCU; Subkey: "Software\SentinelFace"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"
+Root: HKLM; Subkey: "Software\SentinelFace"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\SentinelFace"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\SentinelFace.exe"; Description: "Launch SentinelFace now"; Flags: postinstall skipifsilent unchecked
