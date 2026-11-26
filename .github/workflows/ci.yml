@@ -31,13 +31,15 @@ jobs:
         run: python -m pytest -q --cov=. --cov-report=xml --cov-fail-under=45
       - name: Dependency vulnerability scan (non-blocking)
         continue-on-error: true
-        uses: google/osv-scanner-action@v1.9.1
-        with:
-          scan-args: |-
-            --lockfile=requirements.txt
-          # The action needs a completed check run when used this way; keep it
-          # informational so a scanner outage never blocks the build.
-          workflow_conclusion: success
+        shell: pwsh
+        # The published google/osv-scanner-action@v1.9.1 root action is a
+        # metadata-only shim on Windows runners and fails during "Set up job".
+        # Install the pinned CLI instead so a scanner outage never blocks CI.
+        run: |
+          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
+          $goPath = (& go env GOPATH).Trim()
+          $osv = Join-Path $goPath 'bin\osv-scanner.exe'
+          & $osv scan source --lockfile=requirements.txt --format=json --output-file=pip_audit_report.json
       - name: Static analysis (semgrep, non-blocking)
         continue-on-error: true
         uses: semgrep/semgrep-action@v1
