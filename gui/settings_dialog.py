@@ -16,7 +16,9 @@ import config
 class SettingsDialog(QDialog):
     def __init__(self, parent=None, sensitivity=0.34, audio_alerts=True,
                  visual_alerts=True, stale_seconds=10.0,
-                 auto_start=False, theme="dark", camera_index=0):
+                 auto_start=False, theme="dark", camera_index=0,
+                 retention_max_mib=None, retention_max_days=None,
+                 liveness_enabled=None):
         super().__init__(parent)
         self.setWindowTitle(f"Settings — {config.APP_NAME}")
         self.setMinimumWidth(440)
@@ -28,6 +30,12 @@ class SettingsDialog(QDialog):
         self._auto_start = auto_start
         self._theme = theme
         self._camera_index = camera_index
+        self._retention_max_mib = (config.RETENTION_MAX_MIB
+                                   if retention_max_mib is None else retention_max_mib)
+        self._retention_max_days = (config.RETENTION_MAX_DAYS
+                                    if retention_max_days is None else retention_max_days)
+        self._liveness_enabled = (config.LIVENESS_ENABLED
+                                  if liveness_enabled is None else liveness_enabled)
         self._build_ui()
 
     def _build_ui(self):
@@ -95,6 +103,44 @@ class SettingsDialog(QDialog):
         startLay.addWidget(self.chkAutoStart)
         lay.addWidget(startBox)
 
+        # Media retention (0 disables the corresponding limit)
+        keepBox = QGroupBox("Recording storage")
+        keepLay = QFormLayout(keepBox)
+        self.spnRetentionMib = QSpinBox()
+        self.spnRetentionMib.setRange(0, 100000)
+        self.spnRetentionMib.setSuffix(" MiB")
+        self.spnRetentionMib.setValue(int(self._retention_max_mib))
+        self.spnRetentionDays = QSpinBox()
+        self.spnRetentionDays.setRange(0, 3650)
+        self.spnRetentionDays.setSuffix(" days")
+        self.spnRetentionDays.setValue(int(self._retention_max_days))
+        keepLay.addRow("Maximum media kept", self.spnRetentionMib)
+        keepLay.addRow("Delete media older than", self.spnRetentionDays)
+        keepHint = QLabel(
+            "Oldest recordings and snapshots are removed first. Set 0 to "
+            "disable a limit. You are responsible for your retention policy "
+            "and any recording consents required where you live.")
+        keepHint.setObjectName("dialogHint")
+        keepHint.setWordWrap(True)
+        keepLay.addRow(keepHint)
+        lay.addWidget(keepBox)
+
+        # Advisory liveness signal (not security)
+        liveBox = QGroupBox("Liveness check (experimental)")
+        liveLay = QVBoxLayout(liveBox)
+        self.chkLiveness = QCheckBox("Use a lightweight liveness signal before alerting")
+        self.chkLiveness.setChecked(bool(self._liveness_enabled))
+        liveLay.addWidget(self.chkLiveness)
+        liveHint = QLabel(
+            "Checks blink, image texture and motion as advisory signals. It "
+            "is NOT anti-spoof or authentication protection: photos, masks "
+            "and replayed video can still defeat it. Do not rely on it as a "
+            "security control.")
+        liveHint.setObjectName("dialogHint")
+        liveHint.setWordWrap(True)
+        liveLay.addWidget(liveHint)
+        lay.addWidget(liveBox)
+
         # Theme
         themeBox = QGroupBox("Appearance")
         themeLay = QVBoxLayout(themeBox)
@@ -147,4 +193,7 @@ class SettingsDialog(QDialog):
             "stale_seconds": float(self.spnStale.value()),
             "auto_start": self.chkAutoStart.isChecked(),
             "theme": self.cmbTheme.currentData() or "dark",
+            "retention_max_mib": self.spnRetentionMib.value(),
+            "retention_max_days": self.spnRetentionDays.value(),
+            "liveness_enabled": self.chkLiveness.isChecked(),
         }

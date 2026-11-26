@@ -10,24 +10,37 @@
     3. prints the size of the produced files
 
   Also builds the user-facing installer (installer\SentinelFace.iss ->
-  Output\SentinelFace_Setup.exe) — see installer README section of the main
-  README.
+  installer\Output\SentinelFace_Setup.exe) — see installer README section of
+  the main README.
 
   Usage:  powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+  Set SENTINELFACE_SKIP_PIP=1 when dependencies are already installed from
+  the hash-pinned requirements-lock.txt (as in release CI).
+  Set SENTINELFACE_SKIP_PREREQS=1 to skip the end-user install-target checks
+  on an unprivileged build runner.
 #>
 $ErrorActionPreference = "Stop"
 Set-Location -Path $PSScriptRoot
 
-Write-Host "[build] checking prerequisites (dry-run, no system changes)..."
-python installer\prereqs.py --dry-run
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "[build] prerequisites missing - see the JSON above and official links"
+if ($env:SENTINELFACE_SKIP_PREREQS -eq "1") {
+    Write-Host "[build] skipping install-target prerequisite check (CI build runner)"
+} else {
+    Write-Host "[build] checking prerequisites (dry-run, no system changes)..."
+    python installer\prereqs.py --dry-run
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "[build] prerequisites missing - see the JSON above and official links"
+    }
 }
 
-Write-Host "[build] installing Python dependencies..."
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -m pip install pyinstaller
+if ($env:SENTINELFACE_SKIP_PIP -eq "1") {
+    Write-Host "[build] using pre-installed dependencies (SENTINELFACE_SKIP_PIP=1)"
+} else {
+    Write-Host "[build] installing Python dependencies..."
+    python -m pip install --upgrade pip
+    python -m pip install -r requirements.txt
+    python -m pip install pyinstaller
+}
 
 # Fresh clones have no models/ (gitignored). Fetch the OFFICIAL files and
 # verify their SHA-256 pins before bundling (integrity-checked, fail closed).

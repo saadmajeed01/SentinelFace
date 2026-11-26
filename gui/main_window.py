@@ -3,8 +3,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import QCoreApplication, QTimer, Qt
-from PyQt6.QtGui import QAction, QIcon
+from PyQt6.QtCore import QCoreApplication, QTimer, Qt, QUrl
+from PyQt6.QtGui import QAction, QIcon, QDesktopServices
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QSystemTrayIcon, QMenu, QLabel, QFrame, QVBoxLayout, QHBoxLayout, QWidget,
     QProgressBar,
@@ -12,7 +12,8 @@ from PyQt6.QtWidgets import (
 
 import config
 import enroll
-from gui import monitor_thread, face_manager, settings_dialog, settings_store
+import licensing
+from gui import license_dialog, monitor_thread, face_manager, settings_dialog, settings_store
 
 def app_icon():
     """Return the SentinelFace QIcon (frozen-safe)."""
@@ -80,7 +81,8 @@ class SentinelFaceApp(QMainWindow):
             button.setCheckable(True)
             side.addWidget(button)
             self.navButtons[text] = button
-        side.addWidget(QPushButton('Recordings ↗', clicked=self._open_recordings))
+        side.addWidget(QPushButton('Review events', clicked=self._open_review))
+        side.addWidget(QPushButton('Activation & license', clicked=self._open_license))
         side.addStretch()
         side.addWidget(QPushButton('Settings', clicked=self._open_settings))
         side.addWidget(QLabel('On-device processing\nFor authorized use only', objectName='sideFoot'))
@@ -107,7 +109,7 @@ class SentinelFaceApp(QMainWindow):
         self.statusDot = QLabel('Stopped', objectName='statusDot')
         heading.addWidget(self.statusDot, alignment=Qt.AlignmentFlag.AlignVCenter)
         lay.addLayout(heading)
-        self.statusBanner = QLabel('Ready when you are. Add trusted people in Manage Faces, or start monitoring now.', objectName='statusBanner')
+        self.statusBanner = QLabel('No license activated. Start the free trial or activate a key in Activation & license.', objectName='statusBanner')
         self.statusBanner.setWordWrap(True)
         lay.addWidget(self.statusBanner)
         hero = QFrame(objectName='heroCard')
@@ -140,7 +142,31 @@ class SentinelFaceApp(QMainWindow):
         cards = QHBoxLayout()
         self.face_card_val = self._build_card(cards, 'Trusted people', '0', 'Excluded from alerts')
         self.record_card_val = self._build_card(cards, 'Saved sessions', '0', 'Stored on this device')
+        license_card = QFrame(objectName='card')
+        license_card.setProperty('class', 'card')
+        license_lay = QVBoxLayout(license_card)
+        license_lay.setContentsMargins(20, 18, 20, 18)
+        license_lay.addWidget(QLabel('License & plan', objectName='cardTitle'))
+        self.license_card_val = QLabel('Checking…', objectName='cardValue')
+        self.license_card_sub = QLabel('Reading local license state', objectName='cardSubtitle')
+        self.license_card_sub.setWordWrap(True)
+        license_lay.addWidget(self.license_card_val)
+        license_lay.addWidget(self.license_card_sub)
+        cards.addWidget(license_card)
         lay.addLayout(cards)
+        license_actions = QHBoxLayout()
+        self.btnLicense = QPushButton('Activation & license', clicked=self._open_license)
+        self.btnLicense.setProperty('class', 'primary')
+        license_actions.addWidget(self.btnLicense)
+        self.btnUpgrade = QPushButton('Upgrade to Pro', clicked=self._open_checkout)
+        self.btnUpgrade.setProperty('class', 'primary')
+        license_actions.addWidget(self.btnUpgrade)
+        license_hint = QLabel('Trial, free, monthly, annual, lifetime, pro and '
+                              'enterprise entitlements are shown from stored license state.',
+                              objectName='cardSubtitle')
+        license_hint.setWordWrap(True)
+        license_actions.addWidget(license_hint, 1)
+        lay.addLayout(license_actions)
         stability = QFrame(objectName='card')
         stability.setProperty('class', 'card')
         stability_lay = QVBoxLayout(stability)
@@ -182,6 +208,10 @@ class SentinelFaceApp(QMainWindow):
         self.pages.addWidget(faces_scroll)
         self._show_dashboard()
         self._refresh_stats()
+        self._refresh_license_ui()
+        self._licenseTimer = QTimer(self)
+        self._licenseTimer.timeout.connect(self._refresh_license_ui)
+        self._licenseTimer.start(60_000)
         self._themeTimer = QTimer(self)
         self._themeTimer.timeout.connect(self._check_system_theme)
         self._themeTimer.start(5000)
@@ -233,6 +263,92 @@ class SentinelFaceApp(QMainWindow):
         parent.addWidget(card)
         return label
 
+    def _license_manager(self):
+        """Build the real licensing manager from the configured server URL."""
+        try:
+            network = licensing.configured_network()
+            return licensing.LicensingManager(network=network)
+        except Exception as exc:
+            self._set_banner(f'License configuration error: {exc}')
+            return licensing.LicensingManager(network=None)
+
+    @staticmethod
+    def _license_attention(status):
+        if status.state == 'invalid':
+            return (f'License invalid ({status.reason or status.message or "unknown reason"}) '
+                    '— open Activation & license.')
+        if status.state == 'expired':
+            return 'License expired — open Activation & license to renew or activate a key.'
+        if status.state == 'grace':
+            return ('License expired but within the offline grace period — monitoring '
+                    'is read-only. Open Activation & license to renew.')
+        if status.state == 'unlicensed':
+            return ('No license activated. Start the free trial or activate a key in '
+                    'Activation & license.')
+        return None
+
+    def _refresh_license_ui(self):
+        """Update the dashboard card from real stored license state."""
+        try:
+            status = self._license_manager().status()
+        except Exception as exc:
+            status = licensing.LicenseStatus(
+                state='invalid', reason='ui_error', message=str(exc),
+                requires_attention=True)
+        self._license_state = status
+        headline, detail = license_dialog.summarize(status)
+        if status.state in ('valid', 'trial') and (
+                status.plan or status.tier) in (licensing.TIER_FREE, 'trial'):
+            used_c, limit_c, _ = licensing.capture_quota()
+            used_e, limit_e, _ = licensing.export_quota()
+            detail += (f' Free captures today: {used_c}/{limit_c}; '
+                       f'exports: {used_e}/{limit_e}.')
+        if hasattr(self, 'license_card_val'):
+            self.license_card_val.setText(headline)
+            self.license_card_sub.setText(detail)
+        attention = self._license_attention(status)
+        if attention:
+            self._set_banner(attention)
+        elif status.state in ('valid', 'trial') and self.statusBanner.text().startswith(
+                ('No license', 'License', 'Monitoring requires')):
+            self._set_banner(f'License {status.state} — '
+                             f'{status.license_tier or status.plan or "free"} active. '
+                             'You can start monitoring.')
+        running = bool(self._monitor_thread and self._monitor_thread.isRunning())
+        if running and not status.can_start:
+            self._license_stopped_monitor = True
+            self._stop_monitor()
+            self._set_banner('License no longer permits recording — monitoring stopped. '
+                             'Open Activation & license.')
+        return status
+
+    def _open_license(self):
+        try:
+            manager = self._license_manager()
+            dialog = license_dialog.LicenseDialog(self, manager=manager)
+        except Exception as exc:
+            self._set_banner(f'Cannot open Activation & license: {exc}')
+            return
+        dialog.licenseChanged.connect(lambda _status: self._refresh_license_ui())
+        dialog.exec()
+        self._refresh_license_ui()
+
+    def _open_checkout(self):
+        """Open the configured upgrade URL; never invent a storefront."""
+        url = config.checkout_url()
+        if not url:
+            self._set_banner('No checkout URL is configured. Ask your administrator '
+                             'to set SENTINELFACE_CHECKOUT_URL to enable upgrades.')
+            return False
+        qurl = QUrl(url)
+        if qurl.scheme() not in ('http', 'https') or not qurl.host():
+            self._set_banner('The configured checkout URL is not a valid http(s) address.')
+            return False
+        if not QDesktopServices.openUrl(qurl):
+            self._set_banner(f'Could not open the upgrade page. URL: {url}')
+            return False
+        return True
+
     def _select_page(self, index):
         self.pages.setCurrentIndex(index)
         for position, button in enumerate(self.navButtons.values()):
@@ -252,7 +368,17 @@ class SentinelFaceApp(QMainWindow):
             self.faceManager.lblStatus.setText("Stopping monitoring and finalizing recording before editing…")
         self._select_page(1)
 
+    def _open_review(self):
+        from gui import review_dialog
+        if self._monitor_thread and self._monitor_thread.isRunning():
+            self._set_banner('Stop monitoring to review finalized events.')
+            return
+        config.RECORD_DIR.mkdir(parents=True, exist_ok=True)
+        dialog = review_dialog.ReviewDialog(self)
+        dialog.exec()
+
     def _open_recordings(self):
+        """Kept for scripts/tests that call the folder shortcut directly."""
         from PyQt6.QtCore import QUrl
         from PyQt6.QtGui import QDesktopServices
         config.RECORD_DIR.mkdir(parents=True, exist_ok=True)
@@ -287,6 +413,21 @@ class SentinelFaceApp(QMainWindow):
     def _start_monitor(self):
         if self._monitor_thread and self._monitor_thread.isRunning():
             return
+        status = self._refresh_license_ui()
+        if not status.can_start:
+            reason = status.message or status.reason or 'no active entitlement'
+            self._set_banner(f'Monitoring requires an active license or trial ({reason}). '
+                             'Open Activation & license to continue.')
+            return
+        manager = self._license_manager()
+        if not licensing.can_capture(manager):
+            used, limit, _ = licensing.capture_quota()
+            upgrade = (' Upgrade to Pro to keep monitoring today.'
+                       if config.checkout_url() else '')
+            self._set_banner(
+                f'Daily free capture limit reached ({used}/{limit}). '
+                f'Monitoring resumes tomorrow.{upgrade}')
+            return
         import security
         security.audit('monitor_start_requested', source='gui')
         self._stop_requested = False
@@ -307,6 +448,7 @@ class SentinelFaceApp(QMainWindow):
         self.actStopMonitor.setEnabled(True)
         self.faceManager.setEnabled(False)
         self._set_banner('Starting • preparing verified models and camera…')
+        licensing.record_capture(manager)
         self._monitor_thread.start_monitoring(settings_store.load_settings()['camera_index'])
 
     def _stop_monitor(self):
@@ -331,7 +473,11 @@ class SentinelFaceApp(QMainWindow):
             self.faceManager.lblStatus.setText("Monitoring stopped. You can safely manage faces.")
         self._recording_session = None
         self._on_status('stopped')
-        if getattr(self, '_stop_requested', False):
+        if getattr(self, '_license_stopped_monitor', False):
+            self._license_stopped_monitor = False
+            self._set_banner('License no longer permits recording — monitoring stopped. '
+                             'Open Activation & license.')
+        elif getattr(self, '_stop_requested', False):
             self._set_banner('Monitoring stopped • camera released. Start again when you are ready.')
         self._refresh_stats()
 

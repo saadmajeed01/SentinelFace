@@ -14,6 +14,9 @@ DEFAULTS = {
     "auto_start": False,
     "theme": "system",
     "camera_index": 0,
+    "retention_max_mib": config.RETENTION_MAX_MIB,
+    "retention_max_days": config.RETENTION_MAX_DAYS,
+    "liveness_enabled": config.LIVENESS_ENABLED,
 }
 
 _THEMES = ("system", "dark", "light")
@@ -60,6 +63,14 @@ def validate_settings(data):
                   else "system"),
         "camera_index": _as_number(data.get("camera_index", 0), 0, 0, 16,
                                    integer=True),
+        "retention_max_mib": _as_number(
+            data.get("retention_max_mib", config.RETENTION_MAX_MIB),
+            config.RETENTION_MAX_MIB, 0, 100000, integer=True),
+        "retention_max_days": _as_number(
+            data.get("retention_max_days", config.RETENTION_MAX_DAYS),
+            config.RETENTION_MAX_DAYS, 0, 3650, integer=True),
+        "liveness_enabled": _as_bool(data.get("liveness_enabled"),
+                                     config.LIVENESS_ENABLED),
     }
 
 

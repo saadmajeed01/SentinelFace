@@ -9,7 +9,7 @@
 ;   powershell -ExecutionPolicy Bypass -File .\build.ps1   # first
 ;   & "C:\Program Files\Inno Setup 7\ISCC.exe" installer\SentinelFace.iss
 ;
-; Output: Output\SentinelFace_Setup.exe
+; Output: installer\Output\SentinelFace_Setup.exe
 ;
 ; Installs to C:\Program Files\SentinelFace (admin required). All user data
 ; is written by the app to %LOCALAPPDATA%\SentinelFace, never to Program Files.
@@ -17,7 +17,7 @@
 [Setup]
 AppId=SentinelFace
 AppName=SentinelFace
-AppVersion=2.0.0
+AppVersion=2.1.0
 AppPublisher=SentinelFace
 AppCopyright=Copyright (c) 2026 SentinelFace
 WizardStyle=Modern
@@ -33,6 +33,14 @@ SolidCompression=yes
 SetupIconFile=..\gui\icon.ico
 UninstallDisplayIcon={app}\SentinelFace.exe
 LicenseFile=
+; OPTIONAL Authenticode signing. Release CI sets SF_SIGN=1 and supplies the
+; sign-tool command via ISCC's /Ssf=... switch, so Inno Setup signs Setup,
+; its temporary self-copies and the uninstaller in a single compile pass.
+; Unsigned local builds leave SF_SIGN unset and compile exactly as before.
+; See installer/SIGNING.md for the secret/OIDC setup.
+#if GetEnv("SF_SIGN") == "1"
+SignTool=sf
+#endif
 
 [Files]
 Source: "..\dist\SentinelFace.exe"; DestDir: "{app}"

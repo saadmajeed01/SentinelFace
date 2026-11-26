@@ -41,7 +41,8 @@ certification is complete**. The explicit remaining gates are in GONOGO.md.
 Defaults are centralized in config.py:
 
 - Analysis: maximum 8 Hz; one YuNet pass, long side at most 960 pixels.
-- Candidate detector confidence >= 0.85; face minimum side 32 pixels.
+- Candidate detector confidence > 0.5 (YuNet floor 0.5); face minimum side
+  32 pixels. Owner exclusion is independent of detection confidence.
 - Enrollment: one face, confidence >= 0.9, minimum side 80 pixels,
   brightness/sharpness gates; 24 live samples.
 - Unknown confirmation: 3 consecutive observations.
@@ -172,6 +173,8 @@ No Python installation is needed to use the extracted desktop executable.
 
 This supersedes the earlier *remote CI not observed / Windows build not
 produced* limitations for the validated commit. It does not certify actual
-webcam accuracy, liveness, interactive service sessions, code signing, or
-installer behavior. No new public installer/release was published; the older
-v2.0 installer is not this build.
+webcam accuracy, liveness, or interactive service sessions. The v2.1 installer
+is published as a GitHub Release with `SHA256SUMS.txt`; it is unsigned until a
+code-signing certificate is configured in repository secrets, at which point CI
+also verifies the downloaded installer's Authenticode signature on a clean
+machine before publishing.

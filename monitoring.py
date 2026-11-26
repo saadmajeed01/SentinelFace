@@ -14,6 +14,7 @@ import numpy as np
 
 import config
 import guard
+import retention
 import security
 
 
@@ -110,18 +111,38 @@ class MonitorEngine:
         session = None
         record_started = 0.0
 
+        def apply_retention():
+            """Prune old/oversized media using the validated settings."""
+            try:
+                retention.sweep(
+                    max_age_days=self.settings.get('retention_max_days',
+                                                  config.RETENTION_MAX_DAYS),
+                    max_size_mib=self.settings.get('retention_max_mib',
+                                                   config.RETENTION_MAX_MIB),
+                    grace_seconds=config.RETENTION_GRACE_SECONDS)
+            except Exception:
+                logging.exception('media retention sweep failed')
+
         def finish_recording():
             nonlocal recording
             if recording:
                 try:
                     recorder.stop()
+                    if recorder.protection_failures:
+                        self.emit('errorOccurred',
+                                  'Some recordings could not be encrypted and '
+                                  'were discarded. Check the log for details.')
                 finally:
                     recording = False
                     self.emit('recordingStopped', str(session), time.monotonic() - record_started)
+                    apply_retention()
 
         self.emit('statusChanged', 'starting')
         try:
             guard.initialize_models()
+            guard.configure_liveness(
+                enabled=self.settings.get('liveness_enabled', config.LIVENESS_ENABLED))
+            apply_retention()
             while not self._done():
                 now = time.monotonic()
                 if self.paused.is_set():
@@ -231,6 +252,7 @@ class MonitorEngine:
             try:
                 finish_recording()
             finally:
+                guard.configure_liveness(enabled=False)
                 if cap is not None:
                     cap.release()
                 if screen:

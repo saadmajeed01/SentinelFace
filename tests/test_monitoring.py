@@ -9,6 +9,7 @@ from tests import support
 import config
 import enroll
 import guard
+import media_crypto
 from monitoring import MonitorEngine, UnknownTracker
 
 BOX = (20, 20, 100, 100)
@@ -401,13 +402,15 @@ class RecordingResourceTests(unittest.TestCase):
                         recorder.write_cam(FRAME)
                 path = recorder.cam_path
                 recorder.stop()
-            camera = cv2.VideoCapture(str(path))
-            try:
-                self.assertTrue(camera.isOpened())
-                self.assertTrue(camera.read()[0])
-                self.assertGreaterEqual(camera.get(cv2.CAP_PROP_FRAME_COUNT), 30)
-            finally:
-                camera.release()
+            # Media is encrypted at rest; readers use a decrypted temp copy.
+            with media_crypto.readable_path(path) as readable:
+                camera = cv2.VideoCapture(str(readable))
+                try:
+                    self.assertTrue(camera.isOpened())
+                    self.assertTrue(camera.read()[0])
+                    self.assertGreaterEqual(camera.get(cv2.CAP_PROP_FRAME_COUNT), 30)
+                finally:
+                    camera.release()
 
     def test_short_audio_does_not_truncate_longer_video(self):
         import cv2

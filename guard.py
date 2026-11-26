@@ -23,6 +23,8 @@ import numpy as np
 
 import security
 import config
+import liveness
+import media_crypto
 
 # Module aliases retain compatibility with existing scripts and test fixtures.
 APP_DIR = config.APP_DIR
@@ -50,6 +52,14 @@ CAM_FPS = config.CAM_FPS
 SCR_FPS = config.SCR_FPS
 SCREEN_SIZE = config.SCREEN_SIZE
 AUDIO_MAX_SECONDS = config.AUDIO_MAX_SECONDS
+
+# YuNet detection floor. A person who walks into view is often moving, at an
+# angle, partly occluded or further from the camera, so real detections
+# regularly score well below 0.85. Keep the detector sensitive enough to see
+# them; alert candidates must score strictly above this floor (see analyze()).
+# Owner exclusion is decided separately by SFace and is unaffected.
+DETECT_SCORE_MIN = 0.5
+MIN_FACE_SIDE = 32
 
 
 def beep():
@@ -227,10 +237,10 @@ def _init_detectors():
     sface = _verified_find(SFACE_NAME, MODELS_DIR, LEGACY_DIR / "models")
     if yunet and sface:
         try:
-            # Lower score threshold (0.6 -> 0.5) for better recall on partial/occluded faces
-            # Higher NMS threshold (0.3 -> 0.4) to keep more overlapping detections
+            # A low floor keeps partial/occluded faces visible; a relaxed NMS
+            # keeps overlapping faces (e.g. two people side by side).
             FACE_DET = cv2.FaceDetectorYN_create(str(yunet), "", (640, 480),
-                                                 0.85, 0.3, 500)
+                                                 DETECT_SCORE_MIN, 0.4, 5000)
             FACE_REC = cv2.FaceRecognizerSF_create(str(sface), "")
         except Exception:
             logging.exception("face model load failed - monitoring unavailable")
@@ -447,6 +457,7 @@ class Recorder:
         self._cam_n = [0]
         self._scr_n = [0]
         self._audio = None
+        self.protection_failures = []
 
     @property
     def active(self):
@@ -466,6 +477,7 @@ class Recorder:
             self._close()
             if self._audio is not None:
                 self._audio.finish(self.session_dir, self.stamp)
+            self._protect_session_media()
             raise RuntimeError("Could not open recording files. Check available disk space.")
         security.harden(self.session_dir)
         self._t0 = time.monotonic()
@@ -493,7 +505,35 @@ class Recorder:
                 self._audio.finish(self.session_dir, self.stamp)
             except Exception:
                 logging.exception("audio cleanup after recording setup failure")
+            self._protect_session_media()
             raise
+
+    def _protect_session_media(self):
+        """Encrypt every finalized media file in the current session.
+
+        Fail closed: if a file cannot be encrypted it is deleted (never left
+        as plaintext at rest), logged and reported to the caller. Filenames
+        are used in the audit log, never full paths.
+        """
+        self.protection_failures = []
+        if self.session_dir is None or not self.session_dir.is_dir():
+            return
+        for path in sorted(self.session_dir.rglob("*")):
+            if not path.is_file() or path.name.startswith("."):
+                continue
+            try:
+                if media_crypto.is_protected(path):
+                    continue
+                media_crypto.protect_file(path, in_place=True)
+            except Exception as exc:
+                logging.exception("could not encrypt recording media")
+                security.audit("media_protection_failed", name=path.name,
+                               reason=type(exc).__name__)
+                self.protection_failures.append(path.name)
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    logging.exception("could not remove unprotected media")
 
     def _emit(self, writer, frame, fps, state):
         """Write frames on a fixed monotonic schedule so the frame count
@@ -570,6 +610,7 @@ class Recorder:
         finally:
             self._close()
         self._mux(wav)
+        self._protect_session_media()
         print(f"[guard] STOP ({dur:.1f}s) -> {self.session_dir}")
 
 
@@ -589,6 +630,66 @@ def owner_score(aligned_face):
     if not np.isfinite(n) or n <= 0 or OWNER_EMB.shape[1] != feat.size:
         return -1.0
     return float((OWNER_EMB @ feat).max())
+
+
+# Optional advisory liveness signal. Disabled by default: it is a weak cue,
+# NOT presentation-attack protection. See liveness.py / RESIDUAL_RISKS.md.
+_LIVENESS_ENABLED = bool(config.LIVENESS_ENABLED)
+_LIVENESS_TRACKER = liveness.LivenessTracker(
+    live_threshold=config.LIVENESS_MIN_SCORE)
+_LIVENESS_CENTERS = {}
+_LIVENESS_NEXT_ID = 0
+_LAST_LIVENESS = None
+
+
+def configure_liveness(enabled=None, threshold=None):
+    """Enable/disable the advisory signal and set its threshold.
+
+    Returns the effective enabled state. Never enables anything when the
+    liveness module is unavailable (fail closed to "no liveness check").
+    """
+    global _LIVENESS_ENABLED, _LIVENESS_TRACKER, _LIVENESS_CENTERS, _LIVENESS_NEXT_ID
+    if enabled is not None:
+        _LIVENESS_ENABLED = bool(enabled)
+    if threshold is not None:
+        try:
+            value = float(threshold)
+        except (TypeError, ValueError):
+            value = config.LIVENESS_MIN_SCORE
+        if 0.0 < value < 1.0:
+            _LIVENESS_TRACKER.live_threshold = value
+    if not _LIVENESS_ENABLED:
+        _LIVENESS_TRACKER.reset()
+        _LIVENESS_CENTERS.clear()
+    return _LIVENESS_ENABLED
+
+
+def last_liveness_result():
+    """Most recent advisory result, or None when the check is disabled."""
+    return _LAST_LIVENESS if _LIVENESS_ENABLED else None
+
+
+def _liveness_check(box, row, gray_crop):
+    """Return the advisory result for one owner-like detection."""
+    global _LIVENESS_NEXT_ID, _LAST_LIVENESS
+    x, y, w, h = box
+    centre = (x + w / 2.0, y + h / 2.0)
+    radius = max(48.0, 0.75 * max(w, h))
+    live_ids = set(_LIVENESS_TRACKER.track_ids())
+    for stale in set(_LIVENESS_CENTERS) - live_ids:
+        del _LIVENESS_CENTERS[stale]
+    nearest, best = None, radius
+    for track_id, (cx, cy) in _LIVENESS_CENTERS.items():
+        distance = np.hypot(centre[0] - cx, centre[1] - cy)
+        if distance <= best:
+            nearest, best = track_id, distance
+    if nearest is None:
+        nearest = _LIVENESS_NEXT_ID
+        _LIVENESS_NEXT_ID += 1
+    _LIVENESS_CENTERS[nearest] = centre
+    result = _LIVENESS_TRACKER.update(nearest, row, gray_crop)
+    _LAST_LIVENESS = result
+    return result
 
 
 def _match_owner(frame, row, thr):
@@ -612,12 +713,18 @@ def _match_owner(frame, row, thr):
 
 
 def save_intruder_snapshot(frame):
-    """Save a timestamped intruder frame under SNAPSHOTS_DIR. Returns path."""
+    """Save a timestamped, encrypted intruder frame under SNAPSHOTS_DIR.
+
+    The JPEG is written into a private staging directory and atomically
+    replaced with an authenticated AES-256-GCM envelope, so no plaintext
+    snapshot is ever left at rest. Returns the protected path.
+    """
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     path = SNAPSHOTS_DIR / f"intruder_{stamp}.jpg"
     SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
-    if not cv2.imwrite(str(path), frame):
-        raise OSError("Could not save event snapshot")
+    with media_crypto.protected_sink(path) as sink:
+        if not cv2.imwrite(str(sink), frame):
+            raise OSError("Could not save event snapshot")
     security.harden(path)
     return path
 
@@ -657,10 +764,29 @@ def analyze(frame, threshold=None, with_scores=False, strict=False):
                 row = detected.copy()
                 # Box AND all five landmark pairs belong to the scaled image.
                 row[:14] /= scale
-                if not np.all(np.isfinite(row)) or min(row[2:4]) < 32 or row[-1] < 0.85:
+                # YuNet returns faces at DETECT_SCORE_MIN and above. A
+                # detection exactly at the floor is too uncertain to alert
+                # on; anything above it is a valid alert candidate. The old
+                # 0.85 cut-off here made ordinary walk-ins invisible.
+                if (not np.all(np.isfinite(row))
+                        or min(row[2:4]) < MIN_FACE_SIDE
+                        or row[-1] <= DETECT_SCORE_MIN):
                     continue
                 box = tuple(int(v) for v in row[:4])
                 is_owner, sim = _match_owner(frame, row, thr)
+                if is_owner and _LIVENESS_ENABLED:
+                    # ADVISORY ONLY: enough low-evidence frames can downgrade
+                    # an otherwise matched owner. Never promote an unknown.
+                    grey = None
+                    try:
+                        aligned = FACE_REC.alignCrop(frame, row)
+                        grey = cv2.cvtColor(aligned, cv2.COLOR_BGR2GRAY)
+                    except Exception:
+                        logging.debug("liveness crop unavailable", exc_info=True)
+                    result = _liveness_check(box, row, grey)
+                    if not result.is_live:
+                        security.audit("advisory_low_liveness", score=result.score)
+                        is_owner = False
                 scores.append((float(row[-1]), sim))
                 (owners if is_owner else triggers).append(box)
     return (triggers, owners, scores) if with_scores else (triggers, owners)

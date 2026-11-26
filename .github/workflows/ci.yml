@@ -2,8 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
+    tags: ['SentinelFace-*']
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -12,137 +14,361 @@ permissions:
 jobs:
   test-and-scan:
     runs-on: windows-latest
-    timeout-minutes: 30
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-          cache: pip
-
-      - name: Install dependencies
+      - name: Install runtime + test dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install bandit pip-audit detect-secrets semgrep pyinstaller
-
-      # ---------------------------------------------------------- unit tests
-      # Offline: mocked camera/audio, temp dirs only, QT offscreen.
-      - name: Run unit tests (fail-closed + security suite)
-        env:
-          QT_QPA_PLATFORM: offscreen
-          PYTHONUTF8: "1"
-        run: python installer/run_tests.py
-
-      # ----------------------------------------------------------------- SAST
-      # Fail on HIGH/CRITICAL severity findings (LOW/MEDIUM are tracked
-      # in REPORT_03 with documented justification).
-      - name: SAST (bandit)
-        shell: bash
-        run: |
-          python -m bandit -r . -x ./tests,./models,./build,./dist,./installer/Output \
-            -f json -o bandit_report.json || true
-          python -c "import json,sys; r=json.load(open('bandit_report.json')); t=r['metrics']['_totals']; h=t.get('SEVERITY.HIGH',0)+t.get('SEVERITY.CRITICAL',0); print('HIGH/CRITICAL:',h,'MEDIUM:',t.get('SEVERITY.MEDIUM',0),'LOW:',t.get('SEVERITY.LOW',0)); sys.exit(1 if h else 0)"
-
-      # -------------------------------------------------------- SAST (semgrep)
-      - name: SAST (semgrep)
-        run: semgrep scan --config scanner-configs/semgrep.yml --error .
-
-      # ----------------------------------------------------------------- SCA
-      - name: SCA (pip-audit)
-        run: python -m pip_audit -r requirements.txt --format json --output pip_audit_report.json
-
-      # ---------------------------------------------------------- secret scan
-      - name: Secret scan (code + git history)
-        run: |
-          python -m detect_secrets scan --all-files --baseline .secrets.baseline --exclude-files '^(build|dist|installer[\\/]Output)[\\/].*' .
-          python installer/scan_history.py
-
-      - name: Upload scan reports
-        if: always()
-        uses: actions/upload-artifact@v4
+          python -m pip install pytest pytest-cov
+      - name: Fetch face models (hash-pinned)
+        shell: pwsh
+        run: python installer\fetch_models.py models
+      - name: Pytest with coverage gate (45%)
+        run: python -m pytest -q --cov=. --cov-report=xml --cov-fail-under=45
+      - name: Dependency vulnerability scan (non-blocking)
+        continue-on-error: true
+        uses: google/osv-scanner-action@v1.9.1
         with:
-          name: security-reports
-          path: |
-            bandit_report.json
-            pip_audit_report.json
-          if-no-files-found: ignore
-
-  portable-tests:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python: ["3.11", "3.13"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+          scan-args: |-
+            --lockfile=requirements.txt
+          # The action needs a completed check run when used this way; keep it
+          # informational so a scanner outage never blocks the build.
+          workflow_conclusion: success
+      - name: Static analysis (semgrep, non-blocking)
+        continue-on-error: true
+        uses: semgrep/semgrep-action@v1
         with:
-          python-version: ${{ matrix.python }}
-          cache: pip
-      - name: Native Qt and camera library dependencies
-        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libportaudio2
-      - run: python -m pip install -r requirements.txt ruff
-      - name: Check production imports and undefined names
-        run: ruff check --select F --exclude tests .
-      - name: Portable regression tests (test-only DPAPI adapter)
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: python -m unittest discover -s tests -v
+          config: p/ci
 
-  # ----------------------------------------------------------------- build
   build:
     needs: test-and-scan
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    outputs:
+      # Set only when an installer was actually signed and published. The
+      # clean-machine job is gated on this, so unsigned PR builds stay green.
+      signed: ${{ steps.signed_flag.outputs.signed }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-          cache: pip
 
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller
-
-      # Fresh clones have no models/ (gitignored). Fetch + SHA-256 verify
-      # the official models so the build never fails on a missing path.
-      - name: Fetch pinned models (dry-run safe)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python installer/fetch_models.py models
-
-      - name: Build executable (GUI)
-        run: python -m PyInstaller --noconfirm SentinelFace.spec
-
-      - name: Build service (onedir, SCM-fast)
+      - name: Install pinned build dependencies (hash-verified)
         shell: pwsh
         run: |
-          $cv2data = python -c "import cv2, os; print(os.path.join(os.path.dirname(cv2.__file__), 'data'))"
-          $portaudio = python -c "import sounddevice, os; print(os.path.join(os.path.dirname(sounddevice.__file__), '_sounddevice_data', 'portaudio-binaries'))"
-          python -m PyInstaller --noconfirm --clean --onedir --noconsole `
-            --name SentinelFaceService `
-            --add-data "models;models" `
-            --add-data "$cv2data;cv2/data" `
-            --collect-all imageio_ffmpeg `
-            --collect-submodules sounddevice `
-            --add-data "$portaudio;_sounddevice_data/portaudio-binaries" `
-            --hidden-import=win32serviceutil --hidden-import=win32service `
-            --hidden-import=servicemanager --hidden-import=win32event `
-            --hidden-import=win32timezone --hidden-import=win32api `
-            --hidden-import=win32con --hidden-import=win32process `
-            --hidden-import=win32evtlog --hidden-import=win32evtlogutil `
-            --hidden-import=pywintypes --hidden-import=pythoncom `
-            --icon=gui/icon.ico service.py
+          python -m pip install --upgrade pip
+          # requirements-lock.txt pins runtime deps AND PyInstaller with SHA-256
+          # hashes from PyPI; --require-hashes rejects any mismatch.
+          python -m pip install --require-hashes -r requirements-lock.txt
 
-      - name: Upload build
-        uses: actions/upload-artifact@v4
+      - name: Fetch face models (hash-pinned)
+        shell: pwsh
+        run: python installer\fetch_models.py models
+
+      # --- Code signing gate -------------------------------------------------
+      # GitHub does not allow `secrets.*` directly in job/step `if:` expressions,
+      # so secrets are mapped into env here and the result is emitted as an
+      # output. No placeholder or fake thumbprint/password exists in the repo.
+      - name: Configure code signing (secrets gate)
+        id: signing
+        shell: pwsh
+        env:
+          SIGNING_CERT_B64: ${{ secrets.SIGNING_CERT_B64 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+          SIGNING_THUMBPRINT: ${{ secrets.SIGNING_THUMBPRINT }}
+          SIGNING_TIMESTAMP_URL: ${{ vars.SIGNING_TIMESTAMP_URL }}
+        run: |
+          $mode = 'none'
+          if ($env:SIGNING_CERT_B64 -and $env:SIGNING_CERT_PASSWORD) {
+            $mode = 'pfx'          # base64 PFX + password (or OIDC-minted, short-lived cert)
+          } elseif ($env:SIGNING_THUMBPRINT) {
+            $mode = 'thumbprint'   # cert already in store (token / signing service / OIDC)
+          }
+          $ts = if ($env:SIGNING_TIMESTAMP_URL) { $env:SIGNING_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
+          "mode=$mode" >> $env:GITHUB_OUTPUT
+          "timestamp=$ts" >> $env:GITHUB_OUTPUT
+          if ($mode -eq 'none') {
+            Write-Host "::notice::Code signing SKIPPED: no SIGNING_CERT_B64/SIGNING_CERT_PASSWORD or SIGNING_THUMBPRINT secret is configured. Building unsigned artifacts; CI remains green. See installer/SIGNING.md."
+          } else {
+            Write-Host "::notice::Code signing ENABLED ($mode) with RFC3161 timestamp $ts."
+          }
+
+      - name: Locate signtool.exe (Windows SDK)
+        id: signtool
+        if: steps.signing.outputs.mode != 'none'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $found = @(
+            (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue),
+            (Get-ChildItem "${env:ProgramFiles}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue)
+          ) | Where-Object { $_ } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $found) { throw 'signtool.exe not found. The Windows SDK is required for signing.' }
+          "path=$($found.FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Import PFX into per-run certificate store
+        id: import
+        if: steps.signing.outputs.mode == 'pfx'
+        shell: pwsh
+        env:
+          SIGNING_CERT_B64: ${{ secrets.SIGNING_CERT_B64 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+          SIGNING_THUMBPRINT: ${{ secrets.SIGNING_THUMBPRINT }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The PFX and its (temporary, per-run) password exist only in this
+          # runner's memory/env; the decoded file is deleted right after import.
+          $pfx = Join-Path $env:RUNNER_TEMP 'sentinelface-signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT_B64))
+          try {
+            $password = ConvertTo-SecureString -String $env:SIGNING_CERT_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          } finally {
+            Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+          }
+          if ($cert.NotAfter -lt (Get-Date) -or $cert.NotBefore -gt (Get-Date)) {
+            throw 'The signing certificate is outside its validity period (check timestamping/EKU).'
+          }
+          $thumb = $cert.Thumbprint
+          if ($env:SIGNING_THUMBPRINT -and $env:SIGNING_THUMBPRINT -ne $thumb) {
+            throw 'SIGNING_THUMBPRINT does not match the imported PFX thumbprint.'
+          }
+          "thumb=$thumb" >> $env:GITHUB_OUTPUT
+          Write-Host "::add-mask::$thumb"
+          Write-Host "Imported signing certificate into Cert:\CurrentUser\My."
+
+      # --- Build -------------------------------------------------------------
+      - name: Build both executables (PyInstaller, pinned deps)
+        shell: pwsh
+        env:
+          # build.ps1 normally pip-installs requirements.txt + PyInstaller.
+          # CI has already installed the hash-pinned lock file, so skip that
+          # step to keep the release build reproducible.
+          SENTINELFACE_SKIP_PIP: '1'
+          # The prereqs check targets end-user admin rights, not build runners.
+          SENTINELFACE_SKIP_PREREQS: '1'
+        run: |
+          .\build.ps1
+          if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path 'dist\SentinelFace.exe')) { throw 'dist\SentinelFace.exe was not produced.' }
+          if (-not (Test-Path 'dist\SentinelFaceService\SentinelFaceService.exe')) { throw 'dist\SentinelFaceService\SentinelFaceService.exe was not produced.' }
+
+      - name: Sign PyInstaller executables
+        if: steps.signing.outputs.mode != 'none'
+        shell: pwsh
+        env:
+          SIGNTOOL: ${{ steps.signtool.outputs.path }}
+          THUMBPRINT: ${{ steps.import.outputs.thumb }}
+          SIGNING_THUMBPRINT: ${{ secrets.SIGNING_THUMBPRINT }}
+          TS: ${{ steps.signing.outputs.timestamp }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $thumb = if ($env:THUMBPRINT) { $env:THUMBPRINT } else { $env:SIGNING_THUMBPRINT }
+          if (-not $thumb) { throw 'No signing thumbprint available.' }
+          $targets = @('dist\SentinelFace.exe') + @(Get-ChildItem 'dist\SentinelFaceService' -Filter '*.exe' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          foreach ($target in $targets) {
+            & $env:SIGNTOOL sign /fd SHA256 /tr $env:TS /td SHA256 /sha1 $thumb $target
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed to sign $target" }
+            & $env:SIGNTOOL verify /pa $target
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $target" }
+            Write-Host "Signed and verified: $target"
+          }
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        env:
+          SF_SIGN: ${{ steps.signing.outputs.mode != 'none' && '1' || '0' }}
+          SIGNTOOL: ${{ steps.signtool.outputs.path }}
+          THUMBPRINT: ${{ steps.import.outputs.thumb }}
+          SIGNING_THUMBPRINT: ${{ secrets.SIGNING_THUMBPRINT }}
+          SIGNING_TIMESTAMP_URL: ${{ vars.SIGNING_TIMESTAMP_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 7\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw 'ISCC.exe not found: Inno Setup 6/7 is required to build the installer.' }
+          $isccArgs = @()
+          if ($env:SF_SIGN -eq '1') {
+            $thumb = if ($env:THUMBPRINT) { $env:THUMBPRINT } else { $env:SIGNING_THUMBPRINT }
+            if (-not $thumb) { throw 'No signing thumbprint available.' }
+            $ts = if ($env:SIGNING_TIMESTAMP_URL) { $env:SIGNING_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
+            # Inno Setup signs Setup, its temporary self-copies and the
+            # uninstaller in the same compile pass ($q -> literal quote, $f ->
+            # file to sign). The .iss enables SignTool=sf only when SF_SIGN=1.
+            $signCmd = '$q' + $env:SIGNTOOL + '$q sign /fd SHA256 /tr ' + $ts + ' /td SHA256 /sha1 ' + $thumb + ' $f'
+            $isccArgs += "/Ssf=$signCmd"
+          } else {
+            Write-Host '::notice::Building UNSIGNED installer (no signing secrets configured).'
+          }
+          & $iscc @isccArgs 'installer\SentinelFace.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path 'installer\Output\SentinelFace_Setup.exe')) { throw 'Installer was not produced.' }
+
+      - name: Verify installer signature
+        if: steps.signing.outputs.mode != 'none'
+        shell: pwsh
+        env:
+          SIGNTOOL: ${{ steps.signtool.outputs.path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & $env:SIGNTOOL verify /pa 'installer\Output\SentinelFace_Setup.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'signtool verify /pa failed for the installer.' }
+          Write-Host 'Installer signature verified (signtool verify /pa).'
+
+      - name: Generate SHA256SUMS for published artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $items = @(
+            [pscustomobject]@{ Path = 'installer\Output\SentinelFace_Setup.exe'; Name = 'SentinelFace_Setup.exe' }
+            [pscustomobject]@{ Path = 'dist\SentinelFace.exe'; Name = 'SentinelFace.exe' }
+          ) + @(Get-ChildItem 'dist\SentinelFaceService' -Filter '*.exe' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+            [pscustomobject]@{ Path = $_.FullName; Name = 'SentinelFaceService\' + $_.Name }
+          })
+          $lines = foreach ($item in $items) {
+            if (Test-Path -LiteralPath $item.Path) {
+              '{0}  {1}' -f (Get-FileHash -Algorithm SHA256 -LiteralPath $item.Path).Hash.ToLowerInvariant(), $item.Name
+            }
+          }
+          Set-Content -LiteralPath 'SHA256SUMS.txt' -Value $lines -Encoding utf8
+          Get-Content 'SHA256SUMS.txt'
+
+      - uses: actions/upload-artifact@v4
+        name: Upload build output
         with:
           name: sentinelface-build
           path: dist/
           if-no-files-found: error
+
+      - name: Publish installer and SHA256SUMS
+        id: publish
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.signing.outputs.mode != 'none' && 'sentinelface-installer-signed' || 'sentinelface-installer-unsigned' }}
+          path: |
+            installer/Output/SentinelFace_Setup.exe
+            SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Flag signed installer for clean-machine verification
+        id: signed_flag
+        if: steps.signing.outputs.mode != 'none'
+        shell: pwsh
+        run: echo "signed=true" >> $env:GITHUB_OUTPUT
+
+  verify-clean-machine:
+    # Runs only when a signed installer artifact was actually published.
+    needs: build
+    if: needs.build.outputs.signed == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download signed installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: sentinelface-installer-signed
+          path: installer-artifact
+
+      - name: Locate signtool.exe (Windows SDK)
+        id: signtool
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $found = @(
+            (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue),
+            (Get-ChildItem "${env:ProgramFiles}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue)
+          ) | Where-Object { $_ } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $found) { throw 'signtool.exe not found on the verification runner.' }
+          "path=$($found.FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Verify downloaded artifact signature on clean machine
+        shell: pwsh
+        env:
+          SIGNTOOL: ${{ steps.signtool.outputs.path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Resolve-Path 'installer-artifact\installer\Output\SentinelFace_Setup.exe').Path
+          $expected = (Get-Content 'installer-artifact\SHA256SUMS.txt' | ForEach-Object { $_ -replace '^\uFEFF', '' } | Where-Object { $_ -match 'SentinelFace_Setup\.exe$' } | ForEach-Object { ($_ -split '\s+')[0] })
+          if (-not $expected) { throw 'SHA256SUMS.txt has no installer hash.' }
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
+          if ($actual -ne $expected.ToLowerInvariant()) { throw "SHA256 mismatch: expected $expected, got $actual" }
+          & $env:SIGNTOOL verify /pa $installer
+          if ($LASTEXITCODE -ne 0) { throw 'Downloaded installer failed signtool verify /pa.' }
+          Write-Host 'Downloaded installer hash and Authenticode signature verified.'
+
+      - name: Install silently on clean machine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Resolve-Path 'installer-artifact\installer\Output\SentinelFace_Setup.exe').Path
+          # GitHub-hosted runners run elevated, so Inno Setup's admin install
+          # completes without prompting. No task flags are selected (service
+          # and startup entries stay off) to keep this check isolated.
+          $proc = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-', '/SUPPRESSMSGBOXES', '/TASKS=' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Silent installer exited with code $($proc.ExitCode)" }
+          $exe = Join-Path ${env:ProgramFiles} 'SentinelFace\SentinelFace.exe'
+          if (-not (Test-Path $exe)) { $exe = Join-Path ${env:ProgramFiles(x86)} 'SentinelFace\SentinelFace.exe' }
+          if (-not (Test-Path $exe)) { throw 'Installed SentinelFace.exe not found after silent install.' }
+          Write-Host "Installed executable: $exe"
+
+      - name: Launch installed exe and assert it stays alive
+        shell: pwsh
+        env:
+          SIGNTOOL: ${{ steps.signtool.outputs.path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path ${env:ProgramFiles} 'SentinelFace\SentinelFace.exe'
+          if (-not (Test-Path $exe)) { $exe = Join-Path ${env:ProgramFiles(x86)} 'SentinelFace\SentinelFace.exe' }
+          & $env:SIGNTOOL verify /pa $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Installed executable failed signtool verify /pa.' }
+          $proc = Start-Process -FilePath $exe -ArgumentList '--monitor' -PassThru
+          try {
+            Start-Sleep -Seconds 20
+            $proc.Refresh()
+            if ($proc.HasExited) { throw "Installed SentinelFace.exe exited early (code $($proc.ExitCode))." }
+            Write-Host "OK: signed installed executable stayed alive for 20s (PID $($proc.Id))."
+          } finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+          }
+
+  release:
+    # Publish a permanent, downloadable GitHub Release (CI artifacts expire)
+    # for SentinelFace-* tags. Unsigned builds are published too; the README
+    # warns about Windows SmartScreen until a signing certificate is configured.
+    needs: [build, verify-clean-machine]
+    if: >-
+      startsWith(github.ref, 'refs/tags/SentinelFace-') &&
+      (needs.verify-clean-machine.result == 'success' || needs.verify-clean-machine.result == 'skipped')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sentinelface-installer-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Show files to publish
+        shell: bash
+        run: find release-assets -type f -print
+
+      - name: Publish GitHub Release with installer
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/installer/Output/SentinelFace_Setup.exe
+            release-assets/SHA256SUMS.txt

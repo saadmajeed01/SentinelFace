@@ -27,6 +27,17 @@ FACES_DIR = APP_DIR / "faces"          # per-person thumbnail crops
 SNAPSHOTS_DIR = APP_DIR / "snapshots"   # intruder snapshots (timestamped frames)
 SHORTCUT_NAME = "SentinelFace.lnk"
 
+# ------------------------------------------------------------------ checkout
+# No checkout URL is invented. Deployments set SENTINELFACE_CHECKOUT_URL (or
+# CHECKOUT_URL) to the real vendor storefront; the Upgrade button stays honest
+# when it is missing.
+CHECKOUT_URL = os.environ.get("SENTINELFACE_CHECKOUT_URL", "").strip()
+
+
+def checkout_url() -> str:
+    """Configured upgrade URL, or an empty string when none was provided."""
+    return os.environ.get("SENTINELFACE_CHECKOUT_URL", CHECKOUT_URL).strip()
+
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
 RECORD_DIR.mkdir(parents=True, exist_ok=True)
 FACES_DIR.mkdir(parents=True, exist_ok=True)
@@ -72,6 +83,47 @@ SCR_FPS = 10                # screen video framerate
 SCREEN_SIZE = (1280, 720)   # recorded screen resolution
 MAX_BAD_READS = 10          # give up on a camera that stops delivering frames
 AUDIO_MAX_SECONDS = 900     # cap the in-memory audio buffer (15 min)
+
+# --------------------------------------------------------------- licensing
+# The signing key lives ONLY on the activation server.  Clients get Ed25519
+# tokens; additional HMAC integrity tokens are sealed with a per-device
+# secret (LICENSE_SECRET_FILENAME) that is never persisted in plaintext.
+LICENSE_SECRET_FILENAME = "license_device.key"
+LICENSE_KEY_PATH = None            # optional vendor key file, e.g. APP_DIR / "license.txt"
+
+# Verification key for Ed25519 entitlement tokens. Leave unset to use the
+# bundled key; set the public half of YOUR keypair before issuing licenses.
+LICENSE_PUBLIC_KEY_B64 = os.environ.get("SENTINELFACE_LICENSE_PUBLIC_KEY_B64", "")
+LICENSE_PUBLIC_KEY_FILE = os.environ.get("SENTINELFACE_LICENSE_PUBLIC_KEY_FILE", "")
+
+# Activation server and hosted checkout link. Both are optional in this
+# reference build; set them in production (HTTPS is enforced by the client).
+LICENSE_SERVER_URL = os.environ.get("SENTINELFACE_LICENSE_SERVER", "")
+CHECKOUT_URL = os.environ.get("SENTINELFACE_CHECKOUT_URL", "")
+
+ENTITLEMENT_CHECK_URL = ""         # optional external entitlement service (HTTPS)
+ENTITLEMENT_CHECK_PATH = "/verify"
+TRIAL_DURATION_DAYS = 14
+GRACE_PERIOD_DAYS = 7
+OFFLINE_GRACE_DAYS = GRACE_PERIOD_DAYS  # alias used by older configuration
+MAX_ACTIVATIONS = 3  # activation server limit; earlier duplicate removed
+
+# Free-tier usage limits (per local calendar day, UTC).  These are soft
+# product limits, not license grants: a paid entitlement removes them.
+FREE_DAILY_CAPTURE_LIMIT = 20
+FREE_DAILY_EXPORT_LIMIT = 5
+
+# Media encryption and retention. 0 disables a retention limit. These are
+# engineering defaults, not a data-retention guarantee; see PRIVACY.md.
+MEDIA_KEY_PATH = APP_DIR / "media.key"
+RETENTION_MAX_MIB = 2048
+RETENTION_MAX_DAYS = 90
+RETENTION_GRACE_SECONDS = 300
+
+# Advisory liveness signal. This is NOT presentation-attack protection;
+# see liveness.py and RESIDUAL_RISKS.md before enabling it in production.
+LIVENESS_ENABLED = False
+LIVENESS_MIN_SCORE = 0.55
 
 # Enrollment defaults (dynamic count replaces the old hard limit of 4)
 MIN_PERSON_SAMPLES = 20
