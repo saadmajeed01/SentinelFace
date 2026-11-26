@@ -5,6 +5,29 @@ people are excluded; confirmed unknown faces create an event, a snapshot,
 and a local camera/screen/microphone recording (when devices are available).
 There is no cloud backend or biometric upload.
 
+## Download the Windows application — no Python required
+
+The redesigned Windows executable is available in the verified CI build:
+
+**[Download sentinelface-build.zip](https://github.com/saadmajeed01/SentinelFace/actions/runs/45803674242/artifacts/15107464533)**
+
+1. Sign in to GitHub if prompted and download the artifact (about 310 MB).
+2. Close any old SentinelFace app or monitoring service using the camera.
+3. Extract the ZIP, then double-click **SentinelFace.exe** at its top level.
+   Do not open SentinelFaceService.exe for normal desktop use.
+4. Use **Manage Faces → Add Face**, then **Dashboard → Start monitoring**.
+
+This is a portable Windows build, not an installer: launch this extracted
+executable rather than an older Start Menu shortcut. Python and the verified
+face models are bundled. The executable is unsigned; only use artifacts
+from this repository and validate them according to your security policy.
+The artifact expires on **2027-02-24**. If the link has expired, use the
+[Actions page](https://github.com/saadmajeed01/SentinelFace/actions/workflows/ci.yml)
+to find a newer successful build and its `sentinelface-build` artifact.
+
+The previously published **SentinelFace-2.0 installer predates this redesign**.
+Downloading that old installer will not install these changes.
+
 > **Behavior change:** monitoring is now continuous. The camera and its LED
 > remain on until you stop monitoring. The former five-second camera duty
 > cycle, body-triggered alerts, synthetic enrollment poses, and duplicate
