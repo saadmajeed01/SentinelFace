@@ -91,3 +91,21 @@ FROZEN = __import__("sys").getfrozen() if hasattr(__import__("sys"), "getfrozen"
 
 def is_frozen():
     return getattr(__import__("sys"), "frozen", False)
+
+
+# ------------------------------------------------------- download allowlist
+# Only these HTTPS hosts may be used for the automatic model / prerequisite
+# downloads. Everything is additionally SHA-256-verified before use.
+ALLOWED_DOWNLOAD_HOSTS = frozenset({
+    "media.githubusercontent.com",
+    "aka.ms",
+})
+
+
+def validate_download_url(url):
+    """Fail closed on any scheme/host outside the official allowlist."""
+    from urllib.parse import urlparse
+    parsed = urlparse(str(url))
+    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_DOWNLOAD_HOSTS:
+        raise ValueError(f"refusing download from unapproved URL: {parsed.scheme}")
+    return url

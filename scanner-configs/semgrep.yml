@@ -1,0 +1,44 @@
+rules:
+  - id: sentinelface-no-shell-true
+    languages: [python]
+    message: "subprocess with shell=True executes via the shell - avoid it"
+    severity: WARNING
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.run(..., shell=True)
+          - pattern: subprocess.Popen(..., shell=True)
+          - pattern: subprocess.call(..., shell=True)
+
+  - id: sentinelface-no-pickle-load
+    languages: [python]
+    message: "numpy.load with allow_pickle=True permits code execution - refuse legacy pickles"
+    severity: ERROR
+    pattern-either:
+      - pattern: np.load(..., allow_pickle=True)
+      - pattern: numpy.load(..., allow_pickle=True)
+
+  - id: sentinelface-no-eval
+    languages: [python]
+    message: "eval/exec on runtime data is a code-execution risk"
+    severity: ERROR
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+
+  - id: sentinelface-no-hardcoded-credential
+    languages: [python]
+    message: "hardcoded credential assignment - use DPAPI/environment instead"
+    severity: ERROR
+    pattern-either:
+      - pattern: password = "..."
+      - pattern: token = "..."
+      - pattern: api_key = "..."
+      - pattern: secret = "..."
+
+  - id: sentinelface-no-weak-hash
+    languages: [python]
+    message: "MD5/SHA1 must not be used for integrity pinning"
+    severity: WARNING
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)

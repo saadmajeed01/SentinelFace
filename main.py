@@ -32,6 +32,9 @@ def run_gui():
     app = QApplication.instance()
     if app is None:
         app = QApplication(sys.argv)
+    # Closing the dashboard window must NOT end monitoring (it hides to
+    # the tray); only an explicit Quit stops everything.
+    app.setQuitOnLastWindowClosed(False)
     # Note: Qt6 enables high-DPI scaling by default; the PyQt5-era
     # AA_EnableHighDpiScaling attribute no longer exists in PyQt6 and would
     # raise AttributeError, so nothing is set here.

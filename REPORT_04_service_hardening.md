@@ -52,3 +52,24 @@ start/stop.
 **PASS** — the service is stoppable only by Administrators/SYSTEM, the
 PID file cannot be forged without the account's DPAPI key, and all
 lifecycle events are tamper-evidenced in the audit log.
+
+---
+
+## Addendum — service registration & startup type (defect 0.3)
+
+- Added registration metadata constants: `SERVICE_NAME =
+  "SentinelFaceMonitor"`, `SERVICE_DISPLAY_NAME = "SentinelFace Monitor"`,
+  `SERVICE_DESCRIPTION` (duty-cycled monitor), and
+  `SERVICE_START_TYPES = ("manual", "auto", "delayed")`.
+- `service.install_service(startup=...)` registers via `sc create` with
+  `start= demand | auto | delayed-auto`, writes the description, then
+  applies `SERVICE_SDDL` (SYSTEM + Administrators only).
+- `python service.py install --startup delayed` is supported; `sc.exe` /
+  `services.msc` show the service with a settable Startup type.
+- Inno Setup optionally registers the service with Manual start and locks
+  its DACL; uninstall deletes it and the Startup shortcut.
+- Structural/dry-run tests (`ServiceRegistrationTests`, 4) assert metadata,
+  startup mapping and `sc.exe` wiring without starting a real service.
+- Manual verification (Windows, elevated) is documented in `README.md`:
+  `services.msc`, `sc start SentinelFaceMonitor`, `sc query ...`,
+  Event Viewer → Application.

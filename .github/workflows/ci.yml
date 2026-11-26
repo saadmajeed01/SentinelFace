@@ -28,7 +28,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install bandit pip-audit detect-secrets pyinstaller
+          python -m pip install bandit pip-audit detect-secrets semgrep pyinstaller
 
       # ---------------------------------------------------------- unit tests
       # Offline: mocked camera/audio, temp dirs only, QT offscreen.
@@ -43,17 +43,23 @@ jobs:
       - name: SAST (bandit)
         shell: bash
         run: |
-          python -m bandit -r . -x ./tests,./models,./installer \
+          python -m bandit -r . -x ./tests,./models,./build,./dist,./installer/Output \
             -f json -o bandit_report.json || true
           python -c "import json,sys; r=json.load(open('bandit_report.json')); t=r['metrics']['_totals']; h=t.get('SEVERITY.HIGH',0)+t.get('SEVERITY.CRITICAL',0); print('HIGH/CRITICAL:',h,'MEDIUM:',t.get('SEVERITY.MEDIUM',0),'LOW:',t.get('SEVERITY.LOW',0)); sys.exit(1 if h else 0)"
+
+      # -------------------------------------------------------- SAST (semgrep)
+      - name: SAST (semgrep)
+        run: semgrep scan --config scanner-configs/semgrep.yml --error .
 
       # ----------------------------------------------------------------- SCA
       - name: SCA (pip-audit)
         run: python -m pip_audit -r requirements.txt --format json --output pip_audit_report.json
 
       # ---------------------------------------------------------- secret scan
-      - name: Secret scan (detect-secrets)
-        run: python -m detect_secrets scan --all-files --baseline .secrets.baseline .
+      - name: Secret scan (code + git history)
+        run: |
+          python -m detect_secrets scan --all-files --baseline .secrets.baseline --exclude-files '^(build|dist|installer[\\/]Output)[\\/].*' .
+          python installer/scan_history.py
 
       - name: Upload scan reports
         if: always()
@@ -82,8 +88,35 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
 
-      - name: Build executable
+      # Fresh clones have no models/ (gitignored). Fetch + SHA-256 verify
+      # the official models so the build never fails on a missing path.
+      - name: Fetch pinned models (dry-run safe)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python installer/fetch_models.py models
+
+      - name: Build executable (GUI)
         run: python -m PyInstaller --noconfirm SentinelFace.spec
+
+      - name: Build service (onedir, SCM-fast)
+        shell: pwsh
+        run: |
+          $cv2data = python -c "import cv2, os; print(os.path.join(os.path.dirname(cv2.__file__), 'data'))"
+          $portaudio = python -c "import sounddevice, os; print(os.path.join(os.path.dirname(sounddevice.__file__), '_sounddevice_data', 'portaudio-binaries'))"
+          python -m PyInstaller --noconfirm --clean --onedir --noconsole `
+            --name SentinelFaceService `
+            --add-data "models;models" `
+            --add-data "$cv2data;cv2/data" `
+            --collect-all imageio_ffmpeg `
+            --collect-submodules sounddevice `
+            --add-data "$portaudio;_sounddevice_data/portaudio-binaries" `
+            --hidden-import=win32serviceutil --hidden-import=win32service `
+            --hidden-import=servicemanager --hidden-import=win32event `
+            --hidden-import=win32timezone --hidden-import=win32api `
+            --hidden-import=win32con --hidden-import=win32process `
+            --hidden-import=win32evtlog --hidden-import=win32evtlogutil `
+            --hidden-import=pywintypes --hidden-import=pythoncom `
+            --icon=gui/icon.ico service.py
 
       - name: Upload build
         uses: actions/upload-artifact@v4

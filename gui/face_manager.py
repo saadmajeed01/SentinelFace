@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PyQt6.QtCore import Qt, QSize
-from PyQt6.QtGui import QPixmap
+from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QListWidget, QListWidgetItem, QMessageBox, QInputDialog, QScrollArea,
@@ -140,7 +140,7 @@ class FaceManager(QWidget):
                 pix = QPixmap(str(thumb)).scaled(96, 96,
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.SmoothTransformation)
-                item.setIcon(pix)
+                item.setIcon(QIcon(pix))
             self.list.addItem(item)
         total_samples = int(len(embeddings))
         self.lblStatus.setText(
@@ -221,7 +221,7 @@ class FaceManager(QWidget):
                     continue
                 kept_names.append(old_to_name[old_pid])
             if kept_names:
-                new_names = np.asarray(kept_names, dtype=object)
+                new_names = np.asarray(kept_names, dtype=np.str_)
 
         # Rename thumbnail files: remap remaining thumbnails to new ids
         for old_pid, new_pid in old_to_new.items():

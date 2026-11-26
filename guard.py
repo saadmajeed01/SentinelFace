@@ -91,10 +91,17 @@ def _download_file(url, dest):
     import urllib.request
     if dest.exists() and dest.stat().st_size > 1000:
         return True
+    from config import validate_download_url
+    try:
+        url = validate_download_url(url)
+    except ValueError as exc:
+        logging.warning("refusing unapproved model URL: %s", exc)
+        security.audit("model_url_refused")
+        return False
     dest.parent.mkdir(parents=True, exist_ok=True)
     logging.info("downloading model %s", dest.name)
     try:
-        urllib.request.urlretrieve(url, str(dest))
+        urllib.request.urlretrieve(url, str(dest))  # nosec B310 - allowlisted HTTPS + SHA-256 pin
     except Exception as e:
         logging.warning("model download failed for %s: %s", dest.name, e)
         return False

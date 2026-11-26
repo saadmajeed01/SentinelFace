@@ -1,28 +1,59 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_all
-import os
+"""PyInstaller spec (GUI onefile).
+
+Build-safe by design:
+  * models/ is bundled ONLY when present and hash-verified by
+    installer/fetch_models.py; a fresh clone with no models/ still builds.
+  * sounddevice is a single module, not a package: collect its submodules
+    and PortAudio binaries directly instead of collect_all() (which emits
+    the "skipping module, not a package" warning and omits the DLLs).
+"""
+from pathlib import Path
+
 import cv2
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
-# cv2's haarcascades live in cv2/data - bundle them for the fallback detector
-_cv2_data = os.path.join(os.path.dirname(cv2.__file__), "data")
+_ROOT = Path(SPECPATH) if 'SPECPATH' in globals() else Path('.')
+_cv2_data = Path(cv2.__file__).parent / 'data'
 
-datas = [('models', 'models'),
-         ('gui/styles.qss', 'gui'),
-         ('gui/styles_light.qss', 'gui'),
-         (_cv2_data, 'cv2/data')]
+datas = [
+    ('gui/styles.qss', 'gui'),
+    ('gui/styles_light.qss', 'gui'),
+    (str(_cv2_data), 'cv2/data'),
+]
+
+# Conditional model bundling: no error when models/ is absent (the app
+# downloads verified models on first run in that case).
+models_dir = _ROOT / 'models'
+if models_dir.is_dir() and any(models_dir.glob('*.onnx')):
+    for model in models_dir.glob('*.onnx'):
+        datas.append((str(model), 'models'))
+    print(f'[spec] bundling {len(list(models_dir.glob("*.onnx")))} model(s)')
+
+# PortAudio binaries live alongside the sounddevice module.
+try:
+    import sounddevice
+    _portaudio = Path(sounddevice.__file__).parent / '_sounddevice_data' / \
+        'portaudio-binaries'
+    if _portaudio.is_dir():
+        datas.append((str(_portaudio), '_sounddevice_data/portaudio-binaries'))
+except Exception:
+    pass
+
 binaries = []
 hiddenimports = [
-    'config', 'guard', 'enroll', 'main',
+    'config', 'guard', 'enroll', 'main', 'security',
     'gui.main_window', 'gui.monitor_thread', 'gui.face_manager',
     'gui.enrollment_wizard', 'gui.settings_dialog', 'gui.settings_store',
     'gui.theme', 'gui.permissions', 'gui.camera_dialog', 'gui.autostart',
     'PyQt6.QtCore', 'PyQt6.QtGui', 'PyQt6.QtWidgets',
 ]
-tmp_ret = collect_all('imageio_ffmpeg')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('sounddevice')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+hiddenimports += collect_submodules('sounddevice')
 
+ret = collect_all('imageio_ffmpeg')
+datas += ret[0]
+binaries += ret[1]
+hiddenimports += ret[2]
 
 a = Analysis(
     ['main.py'],

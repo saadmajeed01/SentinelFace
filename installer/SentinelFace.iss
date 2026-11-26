@@ -43,6 +43,7 @@ Source: "..\README.md"; DestDir: "{app}"; DestName: "SentinelFace_README.txt"
 [Tasks]
 Name: "desktopicon"; Description: "Create a Desktop shortcut"
 Name: "startup"; Description: "Start the SentinelFace monitor automatically at login (hidden, privacy-LED duty cycle)"; Flags: unchecked
+Name: "service"; Description: "Register the SentinelFace Windows service (Manual start; Administrators only can stop it)"; Flags: unchecked
 
 [Icons]
 Name: "{group}\SentinelFace"; Filename: "{app}\SentinelFace.exe"; WorkingDir: "{app}"; IconFilename: "{app}\SentinelFace.exe"; Comment: "Face-aware security monitor"
@@ -55,10 +56,58 @@ Root: HKCU; Subkey: "Software\SentinelFace"; ValueType: string; ValueName: "Inst
 
 [Run]
 Filename: "{app}\SentinelFace.exe"; Description: "Launch SentinelFace now"; Flags: postinstall skipifsilent unchecked
+; Optional service registration (Startup type can be changed in services.msc)
+Filename: "{sys}\sc.exe"; Parameters: "create SentinelFaceMonitor start= demand binPath= ""{app}\SentinelFaceService\SentinelFaceService.exe"""; Tasks: service; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "description SentinelFaceMonitor ""SentinelFace face-aware duty-cycled monitor"""; Tasks: service; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "sdset SentinelFaceMonitor D:(A;;CCDCLCSWRPDTLOCRSDRCWDWO;;;SY)(A;;CCDCLCSWRPDTLOCRSDRCWDWO;;;BA)"; Tasks: service; Flags: runhidden
 
 [Code]
+{ Blocking prerequisite checks. Safe download of the VC++ runtime is
+  performed by build.ps1 (SHA-256 verified); at install time a missing
+  runtime is reported with the official link. }
+function InitializeSetup(): Boolean;
+var
+  V: TWindowsVersion;
+  CamValue: string;
+begin
+  Result := True;
+  GetWindowsVersionEx(V);
+  if V.Major < 10 then
+  begin
+    MsgBox('SentinelFace requires Windows 10 or 11 (x64). See https://www.microsoft.com/windows/windows-11', mbError, MB_OK);
+    Result := False;
+    Exit;
+  end;
+  if not IsAdmin then
+  begin
+    MsgBox('Administrator rights are required to install SentinelFace to Program Files. See https://support.microsoft.com/windows/administrator-account', mbError, MB_OK);
+    Result := False;
+    Exit;
+  end;
+  if not FileExists(ExpandConstant('{sys}\vcruntime140.dll')) then
+  begin
+    MsgBox('Missing prerequisite: Visual C++ 2015-2022 redistributable. Download the official x64 package from https://aka.ms/vs/17/release/vc_redist.x64.exe and install it, then run this installer again.', mbError, MB_OK);
+    Result := False;
+    Exit;
+  end;
+  if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged', 'Value', CamValue) then
+    if LowerCase(CamValue) = 'deny' then
+    begin
+      MsgBox('Camera access is OFF for desktop apps. Open Settings > Privacy & security > Camera (ms-settings:privacy-webcam) and turn ON "Let desktop apps access your camera", then run this installer again.', mbError, MB_OK);
+      Result := False;
+      Exit;
+    end;
+end;
+
 procedure CurUninstallStepChanged(CurStep: TUninstallStep);
+var
+  DummyResultCode: Integer;
 begin
   if CurStep = usUninstall then
+  begin
     DeleteFile(ExpandConstant('{userstartup}\SentinelFace.lnk'));
+    { Remove the service if it was registered by the optional task. }
+    if FileExists(ExpandConstant('{app}\SentinelFaceService\SentinelFaceService.exe')) then
+      Exec(ExpandConstant('{sys}\sc.exe'), 'delete SentinelFaceMonitor', '', SW_HIDE, ewWaitUntilTerminated, DummyResultCode);
+  end;
 end;

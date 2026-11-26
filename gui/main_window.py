@@ -390,6 +390,19 @@ class SentinelFaceApp(QMainWindow):
             self._set_banner(f"Could not open the recordings folder: {e}")
 
     # ---------------------------------------------------------------- actions
+    def closeEvent(self, event):
+        """Window close (X) hides to the tray — monitoring keeps running.
+
+        Only the explicit Quit action (tray menu / app exit) stops the
+        monitor and ends the process.
+        """
+        import security
+        security.audit("window_closed_to_tray",
+                       monitoring=bool(self._monitor_thread and
+                                       self._monitor_thread.isRunning()))
+        self.hide()
+        event.ignore()
+
     def _quit_app(self):
         if self._monitor_thread and self._monitor_thread.isRunning():
             self._monitor_thread.stop()

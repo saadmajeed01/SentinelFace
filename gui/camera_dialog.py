@@ -26,7 +26,7 @@ def show_camera_error(parent, message, detail="", title="Camera unavailable"):
     box.exec()
     clicked = box.clickedButton()
     if clicked == btn_enable:
-        ok, msg = permissions.enable_desktop_camera()
+        ok, msg = permissions.enable_camera_access()
         if ok:
             QMessageBox.information(parent, "Camera access", msg)
             return "enabled"

@@ -49,3 +49,17 @@ owner account; no plaintext biometric write may ever occur.
 **PASS** — biometric PII is DPAPI-sealed at rest, directory ACLs are
 locked to owner+SYSTEM (where the filesystem permits), and every
 tamper/failure path fails closed.
+
+---
+
+## Addendum — final QA iteration
+
+- `enroll.add_face()` is now the **only** enrollment write path: it appends
+  one face to the sealed `owner.npz` (DPAPI), preserving existing embeddings
+  and unicode names, and audits `face_added`.
+- **Face-only crops**: enrollment saves cropped face regions (padded YuNet
+  box) into `faces\`, never the full background frame
+  (`gui.enrollment_wizard.crop_face`, tested).
+- `settings.json` is validated/clamped on load and save (threshold
+  0.25–0.42, cycle 1–60 s, stale 3–120 s, theme allowlist) and ACL-hardened.
+- Disk-not-plaintext and tamper-refusal tests remain green (110/110).

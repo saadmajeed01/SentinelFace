@@ -95,6 +95,14 @@ No personal data ever leaves the machine.
    (DPAPI). Use Manage Faces to view enrolled labels.
 2. **Rectification** — re-run enrollment to add/correct samples; adjust
    the threshold in Settings.
+
+### Final-iteration note
+
+- Enrollment thumbnails in `faces\` are now **cropped face regions only**,
+  never full camera frames with background; each wizard run adds exactly
+  one face and all embeddings remain DPAPI-sealed in `owner.npz`.
+- `settings.json` holds no personal identifiers and is validated/clamped on
+  load and save; it is ACL-hardened like the other local data files.
 3. **Erasure** — Manage Faces → *Erase All Data…* (§4).
 4. **Objection/withdrawal** — uncheck autostart, stop the monitor, or
    erase data; no further processing occurs.

@@ -5,9 +5,10 @@ Walks each person through pose + expression checkpoints in front of the
 camera, collects face embeddings, and saves them to guard.OWNER_PATH so
 the monitor ignores every enrolled face.
 
-Dev usage:
-    python enroll.py                 # enroll 1 person
-    python enroll.py --people 3      # enroll 3 people back to back
+Usage:
+    python enroll.py                 # enroll exactly ONE face (appends to existing)
+    python enroll.py --name Alice    # same, with a display name
+Run it again to add another face; up to 50 faces are supported.
 
 Keys during enrollment:
     SPACE = skip current step / continue when prompted
@@ -47,6 +48,7 @@ STEP_TIMEOUT = 8.0          # seconds per step before moving on
 CAPTURE_INTERVAL = 0.35     # seconds between accepted captures
 MIN_PERSON_SAMPLES = 20     # below this, the person redoes their turn
 NEAR_DUPLICATE = 0.98       # slightly more tolerant deduplication
+MAX_FACES = 50              # hard ceiling supported by the enrollment store
 
 
 def _embed(frame, row):
@@ -184,12 +186,16 @@ def _write_owner(emb, people, names=None, threshold=None):
     """
     emb = np.asarray(emb, dtype="float32")
     people = np.asarray(people, dtype=np.int16)
+    if emb.ndim != 2 or emb.shape[0] != people.shape[0]:
+        raise ValueError("embeddings and people must be parallel arrays")
+    if len(np.unique(people)) > MAX_FACES:
+        raise ValueError(f"at most {MAX_FACES} faces may be enrolled")
     norms = np.linalg.norm(emb, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
     if threshold is None:
         threshold = _compute_threshold(emb / norms, people)
     else:
-        threshold = float(threshold)
+        threshold = float(np.clip(threshold, 0.25, 0.42))
     save = {
         "embeddings": emb,
         "threshold": np.float32(threshold),
@@ -268,11 +274,40 @@ def _save(feats, people):
     return _write_owner(np.stack(feats), np.asarray(people))
 
 
-def run_wizard(num_people=1, camera_index=0, merge_with=None):
-    """Enroll num_people faces. Returns a summary dict, or None if aborted.
+def add_face(feats, name=None, existing=None):
+    """Add EXACTLY ONE face to the enrolled set, preserving all others.
 
-    When merge_with (a dict from load_owner()) is given, the new embeddings
-    are appended to the existing enrollment instead of replacing it.
+    This is the only supported enrollment path: every wizard run calls it
+    once. ``existing`` may be a dict from load_owner(); when omitted the
+    current on-disk enrollment is loaded. Returns the written summary.
+    """
+    feats = np.asarray(feats, dtype="float32")
+    if feats.ndim != 2 or len(feats) == 0:
+        raise ValueError("at least one embedding is required")
+    data = load_owner() if existing is None else existing
+    if data is not None:
+        emb = np.concatenate([data["embeddings"], feats], axis=0)
+        people = np.concatenate([
+            np.asarray(data["people"], dtype=np.int16),
+            np.full(len(feats), int(np.max(data["people"])) + 1
+                    if len(data["people"]) else 0, dtype=np.int16)])
+        names = list(data.get("names", [])) + [str(name or "Person")] * len(feats)
+    else:
+        emb = feats
+        people = np.zeros(len(feats), dtype=np.int16)
+        names = [str(name or "Person")] * len(feats)
+    summary = _write_owner(emb, people, names=names)
+    summary["added_face"] = str(name or "Person")
+    security.audit("face_added", samples=len(feats))
+    return summary
+
+
+def run_wizard(camera_index=0, merge_with=None, name=None):
+    """Enroll ONE face and append it to the existing owner.npz.
+
+    The old ``num_people`` stepper is intentionally gone: each run adds one
+    face, and subsequent runs accumulate (up to MAX_FACES). ``merge_with``
+    is kept for callers that already loaded the enrollment.
     """
     if guard.FACE_DET is None or guard.FACE_REC is None:
         print("face models missing - run setup first")
@@ -280,70 +315,49 @@ def run_wizard(num_people=1, camera_index=0, merge_with=None):
         return None
 
     cap, idx = guard.open_camera(camera_index)
-    print(f"camera {idx} open - enrollment starting for {num_people} face(s)")
-    all_feats, all_people = [], []
-    aborted = False
+    print(f"camera {idx} open - enrolling one face")
+    feats, aborted = None, False
 
     try:
-        for person in range(num_people):
-            while True:
-                if not _wait_ready(cap, person + 1, num_people):
-                    aborted = True
-                    break
-                feats = _collect_person(cap, person + 1, num_people)
-                if feats is None:
-                    aborted = True
-                    break
-                if len(feats) >= MIN_PERSON_SAMPLES:
-                    break
-                # too few samples - offer a retry
-                ok, frame = cap.read()
-                if ok:
-                    frame = (frame.astype("float32") * 0.4).astype("uint8")
-                    _draw(frame, [
-                        (f"only {len(feats)} samples (need {MIN_PERSON_SAMPLES})",
-                         150, 0.8, (0, 0, 255), 2),
-                        ("SPACE = try this person again", 230, 0.7,
-                         (0, 255, 0), 2),
-                        ("Q = abort everything", 280, 0.7, (150, 150, 150), 2),
-                    ])
-                    cv2.imshow(WINDOW, frame)
-                key = cv2.waitKey(0) & 0xFF
-                if key in (ord("q"), 27):
-                    aborted = True
-                    break
-            if aborted:
+        while True:
+            if not _wait_ready(cap, 1, 1):
+                aborted = True
                 break
-            all_feats.extend(feats)
-            all_people.extend([person] * len(feats))
-            logging.info("person %d enrolled: %d samples", person + 1, len(feats))
+            feats = _collect_person(cap, 1, 1)
+            if feats is None:
+                aborted = True
+                break
+            if len(feats) >= MIN_PERSON_SAMPLES:
+                break
+            # too few samples - retry this single face
+            ok, frame = cap.read()
+            if ok:
+                frame = (frame.astype("float32") * 0.4).astype("uint8")
+                _draw(frame, [
+                    (f"only {len(feats)} samples (need {MIN_PERSON_SAMPLES})",
+                     150, 0.8, (0, 0, 255), 2),
+                    ("SPACE = try again", 230, 0.7, (0, 255, 0), 2),
+                    ("Q = abort", 280, 0.7, (150, 150, 150), 2),
+                ])
+                cv2.imshow(WINDOW, frame)
+            key = cv2.waitKey(0) & 0xFF
+            if key in (ord("q"), 27):
+                aborted = True
+                break
     finally:
         cap.release()
         cv2.destroyAllWindows()
 
-    if aborted:
+    if aborted or not feats:
         print("enrollment aborted - nothing saved")
         logging.warning("enrollment aborted by user")
         return None
 
-    if merge_with is not None:
-        base_emb = merge_with["embeddings"]
-        base_people = np.asarray(merge_with["people"], dtype=np.int16)
-        offset = int(base_people.max()) + 1 if len(base_people) else 0
-        new_people = np.asarray(all_people, dtype=np.int16) + offset
-        emb = np.concatenate([base_emb, np.stack(all_feats)], axis=0)
-        people = np.concatenate([base_people, new_people])
-        summary = _write_owner(emb, people)
-        summary["merged_from"] = int(len(base_emb))
-        print(f"merged {summary['merged_from']} existing + "
-              f"{summary['samples'] - summary['merged_from']} new samples "
-              f"for {summary['people']} face(s) -> {summary['path']} "
-              f"(threshold {summary['threshold']:.3f})")
-    else:
-        summary = _save(all_feats, all_people)
-        print(f"saved {summary['samples']} samples for {summary['people']} "
-              f"face(s) -> {summary['path']} "
-              f"(threshold {summary['threshold']:.3f})")
+    # Always accumulate: one wizard run == one added face.
+    summary = add_face(feats, name=name, existing=merge_with)
+    print(f"saved {summary['samples']} samples for {summary['people']} "
+          f"face(s) -> {summary['path']} "
+          f"(threshold {summary['threshold']:.3f})")
     logging.info("enrollment saved: %d faces, %d samples, threshold %.3f",
                  summary["people"], summary["samples"], summary["threshold"])
     return summary
@@ -351,14 +365,12 @@ def run_wizard(num_people=1, camera_index=0, merge_with=None):
 
 def main():
     ap = argparse.ArgumentParser(description="Enroll faces for SentinelFace")
-    ap.add_argument("--people", type=int, default=1, choices=tuple(range(1, 51)),
-                    help="how many faces to enroll")
     ap.add_argument("--camera", type=int, default=0)
-    ap.add_argument("--merge", action="store_true",
-                    help="append to any existing enrollment instead of replacing it")
+    ap.add_argument("--name", default=None,
+                    help="display name for the single face being enrolled")
     args = ap.parse_args()
-    merge = load_owner() if args.merge else None
-    summary = run_wizard(args.people, args.camera, merge_with=merge)
+    # Each invocation enrolls exactly one face and always appends.
+    summary = run_wizard(args.camera, merge_with=load_owner(), name=args.name)
     return 0 if summary else 1
 
 

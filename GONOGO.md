@@ -1,40 +1,51 @@
-# SentinelFace v2.0 — GO / NO-GO
+# SentinelFace v2.0 — GO / NO-GO (final)
 
-**Decision date:** pre-launch QA · **Decision:** ✅ **GO** (with the
-residual risks listed in `RESIDUAL_RISKS.md`, all rated low)
+**Decision:** ✅ **GO** (with the accepted, owned residual risks in
+`RESIDUAL_RISKS.md`). All automated dry-run gates are green.
 
-## Gate criteria & evidence
+## Evidence trail
 
 | # | Gate | Evidence | Status |
 |---|---|---|---|
-| 1 | Fail-closed error handling — no error path treats a frame as enrolled/known | `REPORT_01`; `tests/test_security.py::FailClosedAnalysisTests`, `CameraFailClosedTests` | ✅ PASS |
-| 2 | Biometric PII encrypted at rest (DPAPI) + ACL-hardened data dirs | `REPORT_02`; `OwnerEncryptionAtRestTests`, `AclHardeningTests` | ✅ PASS |
-| 3 | Model SHA-256 pinning; tampered models refused | `REPORT_03`; `ModelPinningTests` (7 cases) | ✅ PASS |
-| 4 | Service least-privilege DACL (SY+BA only), elevation required to stop, lifecycle audited | `REPORT_04`; `ServiceHardeningTests` | ✅ PASS |
-| 5 | Tamper-resistant `guard.pid` (DPAPI-sealed, forgery discarded) | `REPORT_04`; `TamperResistantPidTests` | ✅ PASS |
-| 6 | Logging hygiene — no secrets/paths/images/voice in logs | `REPORT_05`; `AuditLogHygieneTests` | ✅ PASS |
-| 7 | Consent-gated enrollment + one-shot data erasure + privacy doc | `REPORT_05`, `PRIVACY.md`; `GuiSecuritySurfaceTests`, erase test | ✅ PASS |
-| 8 | SAST: 0 HIGH/CRITICAL | bandit 1.9.4 → 0 HIGH, 1 MEDIUM (triaged), 26 LOW (triaged) — `REPORT_03` | ✅ PASS |
-| 9 | SCA: no known vulnerable dependencies | pip-audit 2.10.1 → 8 deps, 0 vulns | ✅ PASS |
-| 10 | Secret scan: no committed secrets | detect-secrets → 0 real (2 FP = pinned hashes, baselined) | ✅ PASS |
-| 11 | Test suite green | 70/70 passing, exit 0 (`REPORT_06`) | ✅ PASS |
-| 12 | CI enforces tests + all three scanners + build | `.github/workflows/ci.yml` (windows-latest) | ✅ PASS |
-| 13 | Dry-run only — no real hardware, no Program Files, temp paths only | Test sandboxing in `REPORT_06` §2 | ✅ PASS |
+| 0.1 | "Enable Now" really enables desktop camera access | `gui/permissions.py` writes + re-reads Consent Store, opens Settings on failure; `EnableNowTests` (4) | PASS |
+| 0.2 | One face per wizard run, accumulating 1–50 | `enroll.add_face()`, wizard count stepper removed; `SingleFaceEnrollmentTests` (5) | PASS |
+| 0.3 | Service visible/controllable, settable startup type | `service.install_service()`, `SERVICE_START_TYPES`, Inno optional task; `ServiceRegistrationTests` (4), manual steps in README | PASS |
+| 0.4 | Window close hides to tray, only Quit stops | `SentinelFaceApp.closeEvent`, `setQuitOnLastWindowClosed(False)`; `CloseToTrayTests` (3) | PASS |
+| 0.5 | Installer prerequisite detection + hash-verified auto-download | `installer/prereqs.py`, `.iss InitializeSetup`; `InstallerPrerequisiteTests` (5) | PASS |
+| 0.6 | Face-only crops + auto-angle enrollment; UX | `crop_face`, `synthesize_pose`, auto-advance; `FaceCropAndAutoAngleTests` (3) | PASS |
+| 0.7 | CI build no longer fails on missing models; sounddevice fixed | conditional spec, `fetch_models.py`, `--collect-submodules`; dry-runs with and without models both exit 0 | PASS |
+| 1 | Fail-closed on every error path | `REPORT_01`; 110 tests incl. mid-sample fault injection | PASS |
+| 2 | Biometric PII encrypted at rest + ACLs | `REPORT_02`; disk-not-plaintext, tamper-refusal tests | PASS |
+| 3 | Model SHA-256 pinning + supply chain | `REPORT_03`; 7 pinning tests, URL allowlist | PASS |
+| 4 | Service least privilege / tamper resistance | `REPORT_04`; SDDL SY+BA only, sealed PID | PASS |
+| 5 | Logging hygiene / consent / erasure | `REPORT_05`; audit sanitization tests | PASS |
+| 6 | SAST (bandit + semgrep): 0 HIGH/CRITICAL, 0 MEDIUM | `REPORT_03` (35 LOW triaged, 0 semgrep findings) | PASS |
+| 7 | SCA (pip-audit): 0 CVEs ≥ MEDIUM | 11 dependencies, 0 vulnerabilities | PASS |
+| 8 | Secret scan code + git history | detect-secrets baseline + `scan_history.py`: 0 candidates | PASS |
+| 9 | Performance budget (sample <1 s, no leak, 2:1 fps) | `PerformanceBudgetTests` (3) | PASS |
+| 10 | Full suite green, offline/dry-run | **110/110 tests, exit 0** | PASS |
+| 11 | Frozen exe launches; build reproducible | GUI + service PyInstaller exit 0; offscreen smoke test alive | PASS |
+| 12 | Reports + privacy docs + residual risks | `REPORT_01..06`, `PRIVACY.md`, `RESIDUAL_RISKS.md` | PASS |
 
-## Conditions of GO
+## Conditions / owned acceptances
 
-1. **Merge only with green CI** on the release commit (tests + bandit +
-   pip-audit + detect-secrets + build).
-2. Residual risks in `RESIDUAL_RISKS.md` are accepted by the owner;
-   the top two (unsigned installer, first-run model download) are
-   tracked as pre-2.1 items.
-3. Release artifacts must be built by CI (or an identical pinned
-   pipeline), not by an ad-hoc local machine.
+1. `CODE_SIGNING` — the binary remains **unsigned**; obtaining an
+   Authenticode certificate is out of scope for this environment. Remediation
+   plan: sign with Azure Trusted Signing or a purchased EV cert and publish
+   the SHA-256 in release notes (owner: release engineering, due: v2.1).
+2. `PHYSICAL_CAMERA_QA` — no camera on the QA host; enrollment/recording on
+   real hardware must be smoke-tested on one laptop before tagging release
+   (owner: QA, due: release day).
+3. `LIVENESS` — presented-face/spoof limits remain; document as a known
+   limitation, not a blocker (owner: product, due: v2.1 roadmap).
+4. `FIRST_RUN_DOWNLOAD` — if models are absent at runtime they are fetched
+   only from the allowlisted HTTPS host and SHA-256 verified; offline users
+   should install with bundled models (default installer path).
 
-## What would flip this to NO-GO
+## Stop conditions (would flip to NO-GO)
 
-- Any fail-closed test regression (owner box classified on error path)
-- Any HIGH/CRITICAL bandit finding or any pip-audit vulnerability
-- A committed secret outside the baselined false positives
+- Any fail-closed regression (a frame classified known on an error path)
+- Any HIGH/CRITICAL SAST finding, semgrep ERROR, or CVE ≥ MEDIUM
+- Any unbaselined secret in code/history
+- Build failure with or without `models/`; frozen exe crash on launch
 - Evidence that `owner.npz` can be written unencrypted
-- Service DACL granting access beyond SY/BA

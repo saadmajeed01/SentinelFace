@@ -59,6 +59,59 @@ SERVICE_SDDL = (
     "(A;;CCDCLCSWRPDTLOCRSDRCWDWO;;;BA)"
 )
 
+# Registration metadata (must match SentinelFaceService below).
+SERVICE_NAME = "SentinelFaceMonitor"
+SERVICE_DISPLAY_NAME = "SentinelFace Monitor"
+SERVICE_DESCRIPTION = (
+    "SentinelFace face-aware duty-cycled monitor "
+    "(hidden, camera LED off between samples)"
+)
+SERVICE_START_TYPES = ("manual", "auto", "delayed")
+DEFAULT_START_TYPE = "auto"
+_SC_START = {"manual": "demand", "auto": "auto", "delayed": "delayed-auto"}
+
+
+def sc_start_value(startup):
+    """Map a friendly startup type to the value expected by `sc create`."""
+    key = str(startup).lower()
+    if key not in _SC_START:
+        raise ValueError(f"unsupported service startup type: {startup}")
+    return _SC_START[key]
+
+
+def service_cli_args(startup=DEFAULT_START_TYPE):
+    """Arguments for pywin32's `HandleCommandLine` installer."""
+    return ["--startup", sc_start_value(startup)]
+
+
+def install_service(startup=DEFAULT_START_TYPE, bin_path=None):
+    """Register the service with sc.exe and lock its DACL.
+
+    Works with the frozen `SentinelFaceService.exe` as well as
+    `python service.py`. Requires elevation.
+    """
+    name = SERVICE_NAME
+    exe = bin_path or sys.executable
+    args = [exe] if getattr(sys, "frozen", False) else [exe, __file__]
+    cmd = ["sc", "create", name, "start=", sc_start_value(startup),
+           "binPath=", " ".join(args)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            security.audit("service_install_failed",
+                           detail=(r.stderr or r.stdout or "")[:160])
+            return False
+        desc = subprocess.run(
+            ["sc", "description", name, SERVICE_DESCRIPTION],
+            capture_output=True, text=True, timeout=30)
+        if desc.returncode != 0:
+            security.audit("service_description_failed",
+                           detail=(desc.stderr or desc.stdout or "")[:160])
+        return lock_service_dacl(name)
+    except Exception as exc:
+        security.audit("service_install_failed", detail=str(exc)[:160])
+        return False
+
 
 def lock_service_dacl(name=None, sddl=SERVICE_SDDL):
     """Restrict the service DACL to SYSTEM + Administrators.
@@ -92,12 +145,9 @@ def is_elevated():
 
 
 class SentinelFaceService(win32serviceutil.ServiceFramework):
-    _svc_name_ = "SentinelFaceMonitor"
-    _svc_display_name_ = "SentinelFace Monitor"
-    _svc_description_ = (
-        "SentinelFace face-aware duty-cycled monitor "
-        "(hidden, camera LED off between samples)"
-    )
+    _svc_name_ = SERVICE_NAME
+    _svc_display_name_ = SERVICE_DISPLAY_NAME
+    _svc_description_ = SERVICE_DESCRIPTION
 
     def __init__(self, args):
         win32serviceutil.ServiceFramework.__init__(self, args)
@@ -154,17 +204,21 @@ def main():
                   "the SentinelFace service")
             security.audit("service_admin_required", command=cmd)
             raise SystemExit(5)
-        win32serviceutil.HandleCommandLine(SentinelFaceService)
         if cmd == "install":
-            # Lock the DACL down right after registration so monitoring
-            # can never be stopped or reconfigured by a standard user.
-            if lock_service_dacl():
-                security.audit("service_dacl_locked")
-            else:
-                print("warning: could not restrict the service DACL - "
-                      "run: sc sdset SentinelFaceMonitor "
-                      + SERVICE_SDDL)
+            # Register via sc.exe with an explicit, configurable startup type
+            # (Manual / Automatic / Automatic delayed), then lock the DACL.
+            startup = DEFAULT_START_TYPE
+            for i, arg in enumerate(sys.argv[2:], start=2):
+                if arg.lower() == "--startup" and i + 1 < len(sys.argv):
+                    startup = sys.argv[i + 1]
+            if not install_service(startup=startup):
+                print("service registration failed - see audit log")
                 raise SystemExit(6)
+            security.audit("service_dacl_locked")
+            print(f"service registered: {SERVICE_DISPLAY_NAME} "
+                  f"(startup={sc_start_value(startup)})")
+            return 0
+        win32serviceutil.HandleCommandLine(SentinelFaceService)
 
 
 if __name__ == "__main__":

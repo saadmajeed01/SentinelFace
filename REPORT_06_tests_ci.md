@@ -74,3 +74,25 @@ uploads `dist/` artifact.
 **PASS** — 70/70 tests green locally; CI enforces the same tests plus
 zero-HIGH/CRITICAL SAST, clean SCA and clean secret scan on every
 push/PR.
+
+---
+
+## Addendum — final dry-run iteration
+
+- **110/110 tests** green (`tests/test_sentinelface.py`,
+  `tests/test_security.py`, `tests/test_launch_qa.py`), all offline with
+  mocked camera/audio/service and temp paths.
+- **Phase 0 defects 0.1–0.7** each have failing-test-first regression
+  coverage in `tests/test_launch_qa.py`.
+- **Build resilience (0.7)**: `SentinelFace.spec` bundles `models/` only
+  when present; `installer/fetch_models.py` fetches + SHA-256 verifies the
+  official models in CI/build.ps1. Dry-runs:
+  - build **with** models: PyInstaller GUI + service exit **0**, bundled 2
+    pinned ONNX files, no missing-models error;
+  - build **without** `models/`: exit **0** (resilient);
+  - no sounddevice "module, not a package" warning (submodules + PortAudio
+    DLLs collected explicitly);
+  - frozen `SentinelFace.exe` launched offscreen and stayed alive.
+- CI (`windows-latest`) runs tests, bandit, semgrep, pip-audit, detect-secrets
+  + git-history scan, then pinned model fetch, GUI + service builds.
+- Scanner results and gates: see `REPORT_03`.

@@ -59,21 +59,52 @@ def desktop_camera_state():
     return "unknown"
 
 
-def enable_desktop_camera():
-    """Turn on the Windows desktop-apps camera toggle for this user.
+# Registry state is only trustworthy when we can read it back as "allow".
+# Some Windows builds keep a machine-wide (HKLM) toggle that overrides the
+# per-user value; when that happens we cannot enable it without elevation,
+# so we open Settings and say so instead of claiming success.
+_DESKTOP_KEY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged"
 
-    Returns (ok, message). Does not touch the device-wide HKLM setting.
+
+def _write_desktop_allow():
+    """Write the desktop-app camera consent value for the current user."""
+    import winreg
+    winreg.CreateKey(winreg.HKEY_CURRENT_USER, _DESKTOP_KEY)
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _DESKTOP_KEY, 0,
+                        winreg.KEY_SET_VALUE) as k:
+        winreg.SetValueEx(k, "Value", 0, winreg.REG_SZ, "Allow")
+    # The ConsentStore caches app capabilities; a fresh read is the only
+    # reliable proof that the toggle actually took effect.
+    return desktop_camera_state()
+
+
+def enable_desktop_camera():
+    """Reliably turn on 'Let desktop apps access your camera'.
+
+    Writes the Consent Store value, then re-reads it. Returns
+    ``(True, message)`` only when verification succeeds; otherwise opens
+    Settings at the exact page and returns ``(False, message)`` so callers
+    never report a false success.
     """
     try:
-        import winreg
-        key = _CONSENT + r"\webcam\NonPackaged"
-        winreg.CreateKey(winreg.HKEY_CURRENT_USER, key)
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0,
-                            winreg.KEY_SET_VALUE) as k:
-            winreg.SetValueEx(k, "Value", 0, winreg.REG_SZ, "Allow")
+        state = _write_desktop_allow()
+    except Exception as exc:
+        state = f"error: {exc}"
+    if state == "allowed":
         return True, "Windows now allows desktop apps to use the camera."
-    except Exception as e:
-        return False, f"Could not change the Windows setting: {e}"
+    # HKCU write was not enough (machine-wide policy / older build).
+    opened = open_camera_settings()
+    hint = ("Windows did not accept the automatic change. Open Settings → "
+            "Privacy & security → Camera and turn ON 'Let desktop apps "
+            "access your camera' (near the bottom), then press Retry.")
+    if not opened:
+        hint += " Settings could not be opened automatically."
+    return False, hint
+
+
+def enable_camera_access():
+    """Public alias used by the dashboard and camera dialog."""
+    return enable_desktop_camera()
 
 
 def _open(uri):

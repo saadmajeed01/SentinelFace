@@ -18,3 +18,14 @@ is a launch blocker; each has a mitigation and an owner action.
 
 **Accepted-by:** pre-launch QA review · **Review date:** re-evaluate at
 v2.1 (R1, R2, R6, R7 are the scheduled follow-ups).
+
+## Addendum (final iteration)
+
+| # | Risk | Severity | Owner / due | Mitigation / next step |
+|---|---|---|---|---|
+| R11 | **Code signing** — release binary is unsigned (SmartScreen warning); no certificate available in this environment | Medium | Release engineering / v2.1 | Sign with Authenticode (Azure Trusted Signing or EV cert), publish SHA-256 in release notes; signed-release checklist documented in `REPORT_03` |
+| R12 | **No physical camera in QA host** — enrollment/recording verified with mocks only | Low | QA / release day | Run README manual test plan on one Windows laptop with a real webcam/mic; no code blocker |
+| R13 | **Face liveness / photo spoof** — SFace embeddings cannot distinguish a printed photo from a live face | Medium | Product / v2.1 roadmap | Document limitation; consider depth/PAD checks in a future release |
+| R14 | **Installer auto-download of VC++ runtime** only activates when release engineering supplies a verified `SF_VC_REDIST_SHA256`; otherwise installation is blocked with the official link (fail closed, never executes unverified binaries) | Low | Release engineering / v2.1 | Configure and verify the hash in CI before enabling auto-download |
+| R15 | **MSIX-virtualized `%LOCALAPPDATA%`** hides ACL verification from `icacls` in the Store Python dev environment | Low | QA / ongoing | CI uses python.org build on windows-latest where ACL assertions execute; encryption remains primary protection |
+| R16 | **Two-party-consent jurisdictions** — recording other people may require their consent | Medium (legal) | Product / documentation | Prominent privacy notice in README and consent gate at enrollment; users must know local law |

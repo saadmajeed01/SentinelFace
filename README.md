@@ -97,9 +97,12 @@ run when missing.
 
 ### First run
 
-1. **Enrollment** — the wizard asks how many faces to enroll (1–50), then for
-   each person: guided pose/expression steps, samples captured at each step.
-   All embeddings are saved to `owner.npz` automatically.
+1. **Enrollment** — each wizard run enrolls exactly ONE face: after the
+   consent gate you enter an optional name, then the wizard captures compact
+   face-only crops through all pose/expression checkpoints automatically
+   (no need to physically move). The face is APPENDED to `owner.npz`.
+   Run the wizard again to add another face; up to 50 are supported, and
+   Manage Faces can remove any of them.
 2. **Monitor start/stop** — use the **Start Monitor / Stop Monitor** buttons
    (or the tray) to begin/stop duty-cycled sampling. `Ctrl+S` / `Ctrl+Q` work
    too.
@@ -155,7 +158,7 @@ controlled from `services.msc`, PowerShell, or the command line:
 $svc = "C:\Program Files\SentinelFace\SentinelFaceService\SentinelFaceService.exe"
 & $svc install                      # register (manual start)
 sc.exe config SentinelFaceMonitor start= auto    # optional: start at boot
-sc.exe start  SentinelFaceMonitor
+sc start SentinelFaceMonitor        # equivalent to sc.exe start
 sc.exe stop   SentinelFaceMonitor
 sc.exe query  SentinelFaceMonitor
 & $svc remove                       # unregister

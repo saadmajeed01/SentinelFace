@@ -50,3 +50,25 @@ enrollment must be consent-gated; personal data must be erasable.
 **PASS** — logs carry event codes and file names only (no secrets, no
 absolute paths, no media), enrollment is consent-gated, and one-shot
 erasure of all personal data is available and audited.
+
+---
+
+## Addendum — UX / privacy defect fixes
+
+- **0.1 Enable Now**: `permissions.enable_camera_access()` writes the
+  Consent Store value, **re-reads it**, and only reports success when
+  verified; otherwise it opens `ms-settings:privacy-webcam` with a clear
+  message. The dashboard's *Fix Camera Access* button uses the same path
+  via `camera_dialog`. Tests simulate disabled state → enable → camera-open
+  success in the mock.
+- **0.2 One face at a time**: the count stepper is removed; every wizard run
+  enrolls exactly one face and appends it to the existing `owner.npz`
+  (1–50 supported). Manage Faces add/remove still works.
+- **0.4 Close-to-tray**: window close (X) hides to the tray and **keeps the
+  monitor running**; only explicit Quit stops it. `setQuitOnLastWindowClosed
+  (False)` prevents Qt from ending the process. Tested with mocks.
+- **0.6 Auto-angle**: the wizard walks all pose/expression checkpoints
+  automatically, synthesizing pose variance from a face-only crop so the
+  user can sit still; thumbnails are crops, never full frames.
+- Privacy notice/consent retained; two-party-consent jurisdictions are
+  called out in `README.md`.

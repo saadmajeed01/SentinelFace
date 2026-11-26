@@ -18,19 +18,32 @@
 $ErrorActionPreference = "Stop"
 Set-Location -Path $PSScriptRoot
 
+Write-Host "[build] checking prerequisites (dry-run, no system changes)..."
+python installer\prereqs.py --dry-run
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "[build] prerequisites missing - see the JSON above and official links"
+}
+
 Write-Host "[build] installing Python dependencies..."
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 python -m pip install pyinstaller
 
-# Fresh clones have no models/ (gitignored). Download them before bundling.
-if (-not (Test-Path ".\models")) {
-    Write-Host "[build] downloading face models (~38 MB) into models\ ..."
-    python -c "import pathlib, guard; guard.MODELS_DIR = pathlib.Path('models'); guard.MODELS_DIR.mkdir(exist_ok=True); guard.ensure_models()"
+# Fresh clones have no models/ (gitignored). Fetch the OFFICIAL files and
+# verify their SHA-256 pins before bundling (integrity-checked, fail closed).
+Write-Host "[build] fetching pinned face models into models\ ..."
+python installer\fetch_models.py models
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "[build] model fetch/integrity check failed"
 }
+# The spec bundles models conditionally; create the folder even if fetch was
+# skipped so the service build's --add-data never aborts on a missing path.
+New-Item -ItemType Directory -Force -Path ".\models" | Out-Null
 
 # OpenCV's haarcascades live in cv2/data - bundle them for the fallback detector
 $cv2data = python -c "import cv2, os; print(os.path.join(os.path.dirname(cv2.__file__), 'data'))"
+# PortAudio DLLs live beside the sounddevice *module* (not a package).
+$portaudio = python -c "import sounddevice, os; print(os.path.join(os.path.dirname(sounddevice.__file__), '_sounddevice_data', 'portaudio-binaries'))"
 
 Write-Host "[build] running PyInstaller (this can take a minute)..."
 python -m PyInstaller --noconfirm SentinelFace.spec
@@ -41,7 +54,8 @@ python -m PyInstaller --noconfirm --clean --onedir --noconsole `
     --add-data "models;models" `
     --add-data "$cv2data;cv2/data" `
     --collect-all imageio_ffmpeg `
-    --collect-all sounddevice `
+    --collect-submodules sounddevice `
+    --add-data "$portaudio;_sounddevice_data/portaudio-binaries" `
     --hidden-import=win32serviceutil `
     --hidden-import=win32service `
     --hidden-import=servicemanager `

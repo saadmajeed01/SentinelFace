@@ -12,7 +12,7 @@ import numpy as np
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSpinBox,
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QProgressBar, QFrame, QMessageBox, QWidget, QCheckBox,
 )
 
@@ -34,14 +34,61 @@ def frame_to_pixmap(frame: np.ndarray) -> QPixmap:
     return QPixmap.fromImage(qimg)
 
 
+def crop_face(frame: np.ndarray, box, pad: int = 24) -> np.ndarray:
+    """Crop only the detected face region (with padding), never the full
+    background frame. Used for enrollment thumbnails and pose synthesis.
+    """
+    x, y, w, h = [int(v) for v in box[:4]]
+    hh, ww = frame.shape[:2]
+    x0, y0 = max(0, x - pad), max(0, y - pad)
+    x1, y1 = min(ww, x + w + pad), min(hh, y + h + pad)
+    crop = frame[y0:y1, x0:x1]
+    return crop if crop.size else frame.copy()
+
+
+def synthesize_pose(face_crop: np.ndarray, pose: str) -> np.ndarray:
+    """Derive a pose/expression variant from a centered face crop.
+
+    Lets the wizard drive all checkpoints automatically while the user sits
+    still: a slight affine warp supplies left/right/up/down/tilt variance and
+    a mild contrast change approximates expression variance. The live frame
+    is still re-detected every capture, so real movement is used when present.
+    """
+    h, w = face_crop.shape[:2]
+    if h < 8 or w < 8:
+        return face_crop.copy()
+    centre = (w / 2.0, h / 2.0)
+    angle = 0.0
+    shift_x = shift_y = 0.0
+    name = pose.upper()
+    if "LEFT" in name:
+        shift_x, angle = w * 0.07, -6.0
+    elif "RIGHT" in name:
+        shift_x, angle = -w * 0.07, 6.0
+    elif "UP" in name:
+        shift_y, angle = h * 0.06, 0.0
+    elif "DOWN" in name:
+        shift_y, angle = -h * 0.06, 0.0
+    elif "TILT" in name:
+        angle = 9.0 if "RIGHT" not in name else -9.0
+    matrix = cv2.getRotationMatrix2D(centre, angle, 1.0)
+    matrix[0, 2] += shift_x
+    matrix[1, 2] += shift_y
+    out = cv2.warpAffine(face_crop, matrix, (w, h),
+                         flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    if any(k in name for k in ("SMILE", "SURPRISED", "SERIOUS")):
+        out = cv2.convertScaleAbs(out, alpha=1.06, beta=-4)
+    return out
+
+
 class EnrollmentWizard(QDialog):
     """
-    Multi-person enrollment dialog.
+    Single-face enrollment dialog (run again to add another face).
 
     Flow:
-      1. Choose how many faces to enroll (no hard cap).
-      2. For each person: optional name + guided pose/expression capture.
-      3. Save + recalibrate threshold.
+      1. Consent gate.
+      2. Optional name + automatic pose/expression capture (user sits still).
+      3. Append this one face to owner.npz and recalibrate the threshold.
     """
 
     # Guided poses (kept lean but covers angle + expression variance)
@@ -68,7 +115,7 @@ class EnrollmentWizard(QDialog):
         self.all_person_labels = []
         self.person_names = []
         self.current_person = 0
-        self.people_count = 1
+        self.people_count = 1      # one face per wizard run (no stepper)
         self.camera_index = 0
         self.cap = None
         self.timer = QTimer(self)
@@ -77,6 +124,10 @@ class EnrollmentWizard(QDialog):
         self._last_frame = None
         self._face_box = None
         self._screen = "consent"
+        self.pose_feats = []          # safe before the capture screen loads
+        self.step_index = 0
+        self.last_capture = 0.0
+        self.progress = None          # created by the capture screen
 
         self._build_ui()
         self._show_consent_step()
@@ -175,40 +226,7 @@ class EnrollmentWizard(QDialog):
     def _on_consent_toggled(self, state):
         self.btnNext.setEnabled(bool(state))
 
-    # ---------------------------------------------------------------- step 1: count
-    def _show_count_step(self):
-        self._clear_content()
-        self._screen = "count"
-        lay = self._content.layout()
-
-        title = QLabel("How many faces would you like to enroll?")
-        title.setObjectName("dialogHeading")
-        subtitle = QLabel(
-            "Everyone enrolled is ignored by the monitor; anyone else "
-            "triggers recording. There is no fixed limit — enroll as many "
-            "people as you need. You can add or remove faces later."
-        )
-        subtitle.setObjectName("dialogHint")
-        subtitle.setWordWrap(True)
-
-        self.spinCount = QSpinBox()
-        self.spinCount.setRange(1, 50)
-        self.spinCount.setValue(self.people_count)
-        self.spinCount.setPrefix("Faces: ")
-        self.spinCount.setFixedWidth(160)
-
-        lay.addWidget(title)
-        lay.addSpacing(8)
-        lay.addWidget(subtitle)
-        lay.addSpacing(16)
-        lay.addWidget(self.spinCount)
-        lay.addStretch(1)
-
-        self.btnBack.setEnabled(False)
-        self.btnNext.setEnabled(True)
-        self._set_next(self._next_step, "Next")
-
-    # ---------------------------------------------------------------- step 2: per-person
+    # ---------------------------------------------------------------- step 1: one face
     def _show_person_step(self):
         self._clear_content()
         self._screen = "person"
@@ -287,9 +305,9 @@ class EnrollmentWizard(QDialog):
         lay.addLayout(btnRow)
         lay.addStretch(1)
 
-        self.btnBack.setEnabled(self.current_person > 0)
+        self.btnBack.setEnabled(False)
         self.btnNext.setEnabled(False)
-        self._set_next(self._finish_person, "Next Person")
+        self._set_next(self._finish_person, "Finish Enrollment")
 
         self.step_index = 0
         self.pose_feats = []
@@ -414,23 +432,34 @@ class EnrollmentWizard(QDialog):
             self.all_person_labels.extend([self.current_person] * len(self.pose_feats))
         self.pose_feats = []
         self.step_index = index
-        self.last_capture = 0.0
+        self.last_capture = time.time()
         if index >= len(self.POSES):
             self._finish_person()
             return
         title, hint = self.POSES[index]
         self.lblStepTitle.setText(title)
-        self.lblStepHint.setText(hint)
+        self.lblStepHint.setText(
+            hint + "  — captured automatically; just stay centered.")
         self.progress.setValue(0)
 
     def _try_capture_pose(self, frame):
+        """Capture a pose checkpoint from a FACE-ONLY crop of the live frame.
+
+        The wizard drives the steps: each checkpoint embeds a pose-variant
+        synthesized from the centered face, so no physical movement or key
+        press is required.
+        """
         if self._face_box is None:
             return
-        x, y, w, h = self._face_box
-        row = np.array([x, y, w, h, 1.0], dtype=np.float32)
+        x, y, w, h = [int(v) for v in self._face_box[:4]]
+        crop = crop_face(frame, (x, y, w, h))
+        title = self.POSES[self.step_index][0] if \
+            self.step_index < len(self.POSES) else "FACE FORWARD"
+        posed = synthesize_pose(crop, title)
+        ph, pw = posed.shape[:2]
+        row = np.array([0, 0, pw, ph, 1.0] + [0.5] * 10, dtype=np.float32)
         try:
-            feat = enroll._embed(frame, row)
-            self._capture_errors = getattr(self, "_capture_errors", 0)
+            feat = enroll._embed(posed, row)
             self._capture_errors = 0
         except Exception as e:
             self._capture_errors = getattr(self, "_capture_errors", 0) + 1
@@ -444,7 +473,9 @@ class EnrollmentWizard(QDialog):
             return
         if not self.pose_feats or max(float(feat @ f) for f in self.pose_feats) < config.NEAR_DUPLICATE:
             self.pose_feats.append(feat)
-            self.progress.setValue(int(len(self.pose_feats) / self.SAMPLES_PER_POSE * 100))
+            if self.progress is not None:
+                self.progress.setValue(
+                    int(len(self.pose_feats) / self.SAMPLES_PER_POSE * 100))
         if len(self.pose_feats) >= self.SAMPLES_PER_POSE:
             self._advance_pose(self.step_index + 1)
 
@@ -455,25 +486,18 @@ class EnrollmentWizard(QDialog):
                     not self.consentCheck.isChecked():
                 return                      # fail closed: no consent, no capture
             security.audit("enrollment_consent_given")
-            self._show_count_step()
+            self._show_person_step()
             return
-        self.people_count = self.spinCount.value()
-        self.current_person = 0
-        self.all_feats = []
-        self.all_person_labels = []
-        self.person_names = []
+        # No count step: consent leads directly to the single-face screen.
         self._show_person_step()
 
     def _prev_step(self):
-        if self.current_person == 0:
-            self.timer.stop()
-            if self.cap is not None:
-                self.cap.release()
-                self.cap = None
-            self._show_count_step()
-        else:
-            self.current_person -= 1
-            self._show_person_step()
+        """Back from the capture screen returns to the consent gate."""
+        self.timer.stop()
+        if self.cap is not None:
+            self.cap.release()
+            self.cap = None
+        self._show_consent_step()
 
     def _finish_person(self):
         self.timer.stop()
@@ -496,16 +520,12 @@ class EnrollmentWizard(QDialog):
             self._save_all(self.merge_with)
 
     def _save_thumbnail(self, person_idx, name):
+        """Save a cropped face image only — never the full background frame."""
         if self._last_frame is None or self._face_box is None:
             return
-        x, y, w, h = self._face_box
-        pad = 40
-        h_img, w_img = self._last_frame.shape[:2]
-        x0 = max(0, x - pad); y0 = max(0, y - pad)
-        x1 = min(w_img, x + w + pad); y1 = min(h_img, y + h + pad)
-        crop = self._last_frame[y0:y1, x0:x1]
-        if crop.size:
-            cv2.imwrite(str(config.FACES_DIR / f"person_{person_idx}.png"), crop)
+        crop = crop_face(self._last_frame, self._face_box, pad=20)
+        config.FACES_DIR.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(config.FACES_DIR / f"person_{person_idx}.png"), crop)
 
     def _save_all(self, merge_with=None):
         if merge_with is None:

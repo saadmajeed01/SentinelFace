@@ -62,3 +62,34 @@ than hidden.
 **PASS** — models are integrity-pinned and tamper-refusing; SAST/SCA/
 secret scans report **zero HIGH/CRITICAL** findings, with the single
 MEDIUM and all LOWs documented above.
+
+---
+
+## Addendum — final QA iteration (all scanners clean)
+
+| Scanner | Final result |
+|---|---|
+| bandit 1.9.4 | **0 HIGH / 0 CRITICAL / 0 MEDIUM**, 35 LOW (all triaged: subprocess with fixed argv, deliberate pass-through on fail-closed paths) |
+| semgrep 1.187.0 (local rules `scanner-configs/semgrep.yml`) | **0 findings** (5 rules: shell=True, pickle loads, eval/exec, hardcoded credentials, weak hashes) |
+| pip-audit 2.10.1 | **11 dependencies, 0 CVEs** (including PyQt6) |
+| detect-secrets (code + `.secrets.baseline`) | **0 secrets** |
+| `installer/scan_history.py` (git history, gitleaks-style) | **0 candidates** (published model pins + baselined fingerprints excluded) |
+
+- Official hash provenance: the two pinned SHA-256 values in `config.py`
+  were computed from the official OpenCV Zoo downloads served by
+  `media.githubusercontent.com` (documented in `installer/fetch_models.py`);
+  every download is verified before acceptance.
+- All `urlopen` sites now use `config.validate_download_url()` (HTTPS +
+  host allowlist) plus SHA-256 verification; the previous MEDIUM findings
+  are closed rather than accepted.
+
+### Signed-release checklist (binary stays unsigned in CI — explicit acceptance)
+
+1. Obtain an Authenticode certificate (Azure Trusted Signing or EV token).
+2. Sign `dist\SentinelFace.exe`, `dist\SentinelFaceService\*.exe` and
+   `installer\Output\SentinelFace_Setup.exe` with `signtool sign`.
+3. Timestamp the signature with an RFC 3161 timestamp server.
+4. Verify with `signtool verify /pa /all` and publish each SHA-256 in the
+   release notes.
+5. Only then clear SmartScreen warnings; until then, the unsigned-binary
+   path is accepted in `RESIDUAL_RISKS.md` (R11).

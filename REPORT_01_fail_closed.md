@@ -39,3 +39,17 @@ All tests offline with mocked camera; no hardware touched.
 
 **PASS** — no error path exists that classifies a frame as enrolled or
 known; verified by unit tests (exit code 0, 70/70 passing).
+
+---
+
+## Addendum — final QA iteration (110 tests)
+
+- **Mid-sample camera/model fault** (`test_camera_mid_sample_disconnect_is_fail_closed`):
+  a detector raising mid-sample yields **zero owner boxes** — the frame is
+  never classified as known.
+- **Crashing detector/recognizer** (`FailClosedAnalysisTests`, 8 tests) and
+  **camera-missing / no-frames** (`CameraFailClosedTests`) still fail closed.
+- **Download URL hardening**: `config.validate_download_url()` allows only
+  HTTPS from `media.githubusercontent.com` / `aka.ms`; an unapproved URL
+  returns `False` and audits `model_url_refused`.
+- Final suite: **110/110 tests passing**, `QT_QPA_PLATFORM=offscreen`.
