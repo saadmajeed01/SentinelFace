@@ -142,3 +142,36 @@ All implementation, tests and documentation are committed on the assigned
 working branch `arena/9b0492fd-sentinelface`. This workspace does not permit
 switching or committing directly to main. No unrelated work was overwritten,
 no force push was used, and generated artifacts remain untracked/ignored.
+
+## Follow-up: Windows executable delivery (2026-11-26)
+
+The first remote Windows run exposed a platform-font layout regression:
+Manage Faces could force a minimum window width of 1119 pixels despite the
+720-pixel layout requirement. Face management now has the same scrollable
+page containment as the dashboard, and status messages wrap. The assertion
+was preserved, not relaxed. The regression runner also publishes individual
+failures as GitHub check annotations for easier diagnosis.
+
+Validated source commit: `5e8f880ad5b5f54dec5683ddf1d272091c0b72d5`.
+[Windows build and checks](https://github.com/saadmajeed01/SentinelFace/actions/runs/45803674242)
+completed successfully:
+
+- Windows Python 3.13 regression test job, Bandit, Semgrep, pip-audit and
+  secret/history scanning all passed.
+- Ubuntu Python 3.11 and 3.13 regression jobs passed.
+- Both official pinned models were fetched and verified on the Windows runner.
+- Windows PyInstaller GUI and service builds succeeded and were uploaded.
+
+Download the `sentinelface-build` artifact:
+https://github.com/saadmajeed01/SentinelFace/actions/runs/45803674242/artifacts/15107464533
+
+The ZIP contains the desktop `SentinelFace.exe` and the service directory.
+It is approximately 310 MB, expires 2027-02-24, and its artifact SHA-256 is
+`e2809a6a69178fcb7a6f166f278ace124d985be2ef6cb606d445dba81c597129`.
+No Python installation is needed to use the extracted desktop executable.
+
+This supersedes the earlier *remote CI not observed / Windows build not
+produced* limitations for the validated commit. It does not certify actual
+webcam accuracy, liveness, interactive service sessions, code signing, or
+installer behavior. No new public installer/release was published; the older
+v2.0 installer is not this build.
