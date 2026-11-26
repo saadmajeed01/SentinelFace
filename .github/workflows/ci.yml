@@ -349,7 +349,7 @@ jobs:
     needs: [build, verify-clean-machine]
     if: >-
       startsWith(github.ref, 'refs/tags/SentinelFace-') &&
-      (needs.verify-clean-machine.result == 'success' || needs.verify-clean-machine.result == 'skipped')
+      (needs['verify-clean-machine'].result == 'success' || needs['verify-clean-machine'].result == 'skipped')
     permissions:
       contents: write
     runs-on: ubuntu-latest
