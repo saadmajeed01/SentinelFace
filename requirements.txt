@@ -1,6 +1,7 @@
 opencv-python==4.14.0.94
 mss>=10.2,<11
 numpy>=2,<3
+cryptography>=46,<51       # AES-GCM encrypted evidence media
 sounddevice>=0.5,<0.6      # microphone audio capture
 imageio-ffmpeg>=0.5,<0.9     # bundled ffmpeg -> mux A/V into MP4
 pywin32>=306; sys_platform == "win32"  # Windows service support (service.py); Windows only
