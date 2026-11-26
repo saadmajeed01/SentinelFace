@@ -172,7 +172,14 @@ class SentinelFaceApp(QMainWindow):
         faces_lay.setContentsMargins(28, 28, 28, 24)
         self.faceManager = face_manager.FaceManager(self)
         faces_lay.addWidget(self.faceManager)
-        self.pages.addWidget(self.facesPage)
+        # Native Windows font metrics must not force the entire window wider
+        # than a small display. Keep face controls reachable by scrolling,
+        # just like the dashboard and enrollment/settings dialogs.
+        faces_scroll = QScrollArea()
+        faces_scroll.setWidgetResizable(True)
+        faces_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        faces_scroll.setWidget(self.facesPage)
+        self.pages.addWidget(faces_scroll)
         self._show_dashboard()
         self._refresh_stats()
         self._themeTimer = QTimer(self)

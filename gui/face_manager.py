@@ -90,6 +90,7 @@ class FaceManager(QWidget):
         self.list.itemSelectionChanged.connect(self._selection_changed)
         self.lblStatus = QLabel("")
         self.lblStatus.setObjectName("stepHint")
+        self.lblStatus.setWordWrap(True)
         lay.addWidget(self.lblStatus)
 
     def _selection_changed(self):
