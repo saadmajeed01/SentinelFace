@@ -1,16 +1,8 @@
-"""
-SentinelFace - duty-cycled, face-aware camera + screen recorder.
+"""Verified YuNet/SFace inference and local recording primitives.
 
-IDLE: the camera is released (privacy LED off) and re-opened for a brief
-sample every CYCLE_SECONDS. A face matching any enrolled owner never
-triggers recording; an unknown face starts webcam + screen recording to
-timestamped AVI files until STALE_SECONDS pass without one.
-
-Shared by the monitor (guard.py --no-preview), the enrollment wizard
-(enroll.py) and the packaged setup (main.py / SentinelFace.exe).
-
-All state lives in %LOCALAPPDATA%\\SentinelFace, with a legacy fallback
-to ~/SecurityCam for models and owner.npz from older installs.
+All monitoring entry points use monitoring.MonitorEngine. Imports never
+initialize models or perform network requests. Missing models are explicit
+errors, never a fallback to body-triggered unknown-face alerts.
 """
 
 import argparse
@@ -22,25 +14,27 @@ import subprocess
 import sys
 import time
 import wave
+import threading
+
 from pathlib import Path
 
 import cv2
-import mss
 import numpy as np
 
 import security
+import config
 
-APP_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SentinelFace"
-LEGACY_DIR = Path.home() / "SecurityCam"
-RECORD_DIR = APP_DIR / "Recordings"
-LOG_FILE = APP_DIR / "guard.log"
-PID_FILE = APP_DIR / "guard.pid"
-MODELS_DIR = APP_DIR / "models"
-OWNER_PATH = APP_DIR / "owner.npz"
-SNAPSHOTS_DIR = APP_DIR / "snapshots"   # intruder snapshots (timestamped frames)
-SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
-YUNET_NAME = "face_detection_yunet_2023mar.onnx"
-SFACE_NAME = "face_recognition_sface_2021dec.onnx"
+# Module aliases retain compatibility with existing scripts and test fixtures.
+APP_DIR = config.APP_DIR
+LEGACY_DIR = config.LEGACY_DIR
+RECORD_DIR = config.RECORD_DIR
+LOG_FILE = APP_DIR / 'guard.log'
+PID_FILE = APP_DIR / 'guard.pid'
+MODELS_DIR = config.MODELS_DIR
+OWNER_PATH = config.OWNER_PATH
+SNAPSHOTS_DIR = config.SNAPSHOTS_DIR
+YUNET_NAME = config.YUNET_NAME
+SFACE_NAME = config.SFACE_NAME
 
 APP_DIR.mkdir(parents=True, exist_ok=True)
 # Personal data lives behind a user+SYSTEM-only ACL (biometric PII,
@@ -50,18 +44,12 @@ logging.basicConfig(filename=LOG_FILE, level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 if sys.stdout is None:
     # frozen windowed / pythonw runs have no console - log instead
-    print = lambda *a, **k: logging.info(*a)
+    print = lambda *a, **k: logging.info(" ".join(map(str, a)))
 
-STALE_SECONDS = 10.0        # stop recording this long after the last detection
-CYCLE_SECONDS = 5.0         # idle gap between samples (camera off, LED dark)
-SAMPLE_FRAMES = 8           # frames captured per idle sample
-MIN_SAMPLE_HITS = 2         # triggering frames inside one sample needed to start
-SEGMENT_SECONDS = 86400.0   # effectively never split (24h) - single file until owner returns
-CAM_FPS = 20                # camera video framerate
-SCR_FPS = 10                # screen video framerate
-SCREEN_SIZE = (1280, 720)   # recorded screen resolution (width, height)
-MAX_BAD_READS = 50          # give up on a camera that stops delivering frames
-AUDIO_MAX_SECONDS = 900     # cap the in-memory audio buffer (15 min)
+CAM_FPS = config.CAM_FPS
+SCR_FPS = config.SCR_FPS
+SCREEN_SIZE = config.SCREEN_SIZE
+AUDIO_MAX_SECONDS = config.AUDIO_MAX_SECONDS
 
 
 def beep():
@@ -77,12 +65,17 @@ def _find(name, *bases):
         p = base / name
         if p.exists():
             return p
+    # Source distributions and frozen builds keep models in a subdirectory.
+    if name in (YUNET_NAME, SFACE_NAME):
+        source = Path(__file__).resolve().parent / "models" / name
+        if source.exists():
+            return source
     # frozen onefile builds extract bundled data to sys._MEIPASS
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        p = Path(meipass) / name
-        if p.exists():
-            return p
+        for p in (Path(meipass) / name, Path(meipass) / "models" / name):
+            if p.exists():
+                return p
     return None
 
 
@@ -101,7 +94,22 @@ def _download_file(url, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
     logging.info("downloading model %s", dest.name)
     try:
-        urllib.request.urlretrieve(url, str(dest))  # nosec B310 - allowlisted HTTPS + SHA-256 pin
+        temporary = dest.with_suffix('.download')
+        try:
+            with urllib.request.urlopen(url, timeout=20) as response:  # nosec B310 - allowlisted HTTPS + SHA-256 pin
+                with temporary.open('wb') as output:
+                    total = 0
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > 50 * 1024 * 1024:
+                            raise ValueError('model download exceeds size limit')
+                        output.write(chunk)
+            os.replace(temporary, dest)
+        finally:
+            temporary.unlink(missing_ok=True)
     except Exception as e:
         logging.warning("model download failed for %s: %s", dest.name, e)
         return False
@@ -116,7 +124,7 @@ def _verified_find(name, *bases):
     """Locate a model and only return it when its SHA-256 matches the pin.
 
     Fail closed: a missing, tampered or unpinned model is refused (and
-    audited) rather than loaded - the monitor degrades to body detection
+    audited) rather than loaded - the monitor degrades to an explicit unavailable state
     instead of trusting attacker-controlled weights.
     """
     path = _find(name, *bases)
@@ -176,14 +184,17 @@ def _load_owner_embeds(owner_file):
     try:
         raw = security.read_payload(owner_file)
         data = np.load(io.BytesIO(raw), allow_pickle=False)
+        if "embedding_model" in data.files and str(data["embedding_model"]) != SFACE_NAME:
+            raise ValueError("incompatible embedding model")
         emb = np.asarray(data["embeddings"], dtype="float32")
         threshold = float(data["threshold"])
-        if emb.ndim != 2 or emb.shape[0] == 0 or not np.isfinite(threshold):
+        if emb.ndim != 2 or not np.isfinite(threshold) or not 0.25 <= threshold <= 0.45:
             raise ValueError("invalid owner payload (shape/threshold)")
         if not np.all(np.isfinite(emb)):
             raise ValueError("non-finite values in owner embeddings")
         norms = np.linalg.norm(emb, axis=1, keepdims=True)
-        norms[norms == 0] = 1.0
+        if np.any(norms == 0) or not np.all(np.isfinite(norms)):
+            raise ValueError("zero embedding")
         if not security.is_sealed(owner_file.read_bytes()):
             security.migrate_legacy(owner_file)     # encrypt old plaintext npz
         return emb / norms, threshold
@@ -198,52 +209,36 @@ def _init_detectors():
     """Load detectors and enrolled owner faces.
 
     Failures land in guard.log even when running hidden (no console).
-    Detector load errors degrade to body-only detection (never to "the
-    frame is known"); owner load errors degrade to "no owner enrolled".
+    Detector load errors prevent monitoring from starting; owner load
+    errors can never positively recognize a face.
     """
     global FACE_CASCADE, HOG, FACE_DET, FACE_REC, OWNER_EMB, OWNER_THRESHOLD
+    cv2.setNumThreads(min(2, os.cpu_count() or 1))
 
     FACE_DET = None
     FACE_REC = None
     OWNER_EMB = None
     OWNER_THRESHOLD = 0.0
 
-    # Haar cascade is only a fallback for runs without the YuNet model,
-    # so a missing file is a warning, not a fatal error.
-    try:
-        FACE_CASCADE = cv2.CascadeClassifier(
-            cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-        if FACE_CASCADE.empty():
-            logging.warning("Haar face cascade not available - relying on YuNet/HOG")
-            FACE_CASCADE = None
-        HOG = cv2.HOGDescriptor()
-        HOG.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-    except Exception:
-        logging.exception("fallback detectors unavailable")
-        FACE_CASCADE = None
-        HOG = None
+    FACE_CASCADE = None
+    HOG = None
 
     yunet = _verified_find(YUNET_NAME, MODELS_DIR, LEGACY_DIR / "models")
     sface = _verified_find(SFACE_NAME, MODELS_DIR, LEGACY_DIR / "models")
-    if not (yunet and sface):
-        # Models missing or failed the SHA-256 pin: fetch verified copies.
-        ensure_models()
-        yunet = _verified_find(YUNET_NAME, MODELS_DIR, LEGACY_DIR / "models")
-        sface = _verified_find(SFACE_NAME, MODELS_DIR, LEGACY_DIR / "models")
     if yunet and sface:
         try:
             # Lower score threshold (0.6 -> 0.5) for better recall on partial/occluded faces
             # Higher NMS threshold (0.3 -> 0.4) to keep more overlapping detections
             FACE_DET = cv2.FaceDetectorYN_create(str(yunet), "", (640, 480),
-                                                 0.5, 0.4, 5000)
+                                                 0.85, 0.3, 500)
             FACE_REC = cv2.FaceRecognizerSF_create(str(sface), "")
         except Exception:
-            logging.exception("face model load failed - body detection only")
+            logging.exception("face model load failed - monitoring unavailable")
             FACE_DET = None
             FACE_REC = None
     else:
-        logging.error("verified face models unavailable in %s - body "
-                      "detection only (fail closed)", MODELS_DIR.name)
+        logging.error("verified face models unavailable in %s - face "
+                      "models required for monitoring", MODELS_DIR.name)
 
     owner_file = _find(OWNER_PATH.name, APP_DIR, LEGACY_DIR)
     if owner_file and FACE_REC is not None:
@@ -260,8 +255,8 @@ def _init_detectors():
 
 
 def detection_ready():
-    """True when at least one detection path (YuNet, Haar or HOG) works."""
-    return FACE_DET is not None or FACE_CASCADE is not None or HOG is not None
+    """True only when verified face detection and recognition are available."""
+    return FACE_DET is not None and FACE_REC is not None
 
 
 # Defaults so analyze()/owner_score() are always safe to call, even when
@@ -273,25 +268,41 @@ FACE_REC = None
 OWNER_EMB = None
 OWNER_THRESHOLD = 0.0
 
-try:
-    _init_detectors()
-except Exception:
-    logging.exception("failed to initialise detectors - failing closed "
-                      "(no face will be treated as enrolled)")
-    security.audit("detector_init_failed")
-    FACE_CASCADE = None
-    HOG = None
-    FACE_DET = None
-    FACE_REC = None
-    OWNER_EMB = None
-    OWNER_THRESHOLD = 0.0
+MODEL_LOCK = threading.RLock()
+
+
+def initialize_models():
+    """Explicit initialization; importing the app never downloads or blocks UI."""
+    with MODEL_LOCK:
+        if FACE_DET is None or FACE_REC is None:
+            ensure_models()
+            _init_detectors()
+        if FACE_DET is None or FACE_REC is None:
+            raise RuntimeError("Verified YuNet/SFace models unavailable. Install models before monitoring.")
+        reload_owner()
+        if OWNER_PATH.exists() and OWNER_EMB is None:
+            raise RuntimeError("Enrollment data could not be read. Restore it or remove it explicitly in Manage Faces.")
+
+
+def reload_owner():
+    """Refresh normalized enrollment after add/edit/delete, including empty sets."""
+    global OWNER_EMB, OWNER_THRESHOLD
+    with MODEL_LOCK:
+        path = _find(OWNER_PATH.name, APP_DIR, LEGACY_DIR)
+        # A configured owner path (including tests) takes precedence.
+        if OWNER_PATH.exists():
+            path = OWNER_PATH
+        OWNER_EMB, OWNER_THRESHOLD = (_load_owner_embeds(path) if path
+                                      else (None, 0.34))
+
 
 
 def open_camera(preferred):
     """Try camera indexes until one actually delivers frames. Returns (cap, index)."""
     order = [preferred] + [i for i in range(4) if i != preferred]
     for idx in order:
-        for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY):
+        for backend in ((cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY)
+                        if os.name == "nt" else (cv2.CAP_ANY,)):
             cap = cv2.VideoCapture(idx, backend)
             if cap.isOpened():
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
@@ -324,17 +335,6 @@ def stamp_overlay(frame, rec_active, detected):
     if detected:
         cv2.putText(frame, "PERSON", (frame.shape[1] - 135, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2, cv2.LINE_AA)
-    return frame
-
-
-def idle_placeholder():
-    """Preview image shown while the camera is released (LED off)."""
-    frame = np.zeros((480, 640, 3), np.uint8)
-    ts = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    cv2.putText(frame, "SentinelFace - camera off (idle)", (70, 225),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (180, 180, 180), 2, cv2.LINE_AA)
-    cv2.putText(frame, ts, (70, 265), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
-                (180, 180, 180), 1, cv2.LINE_AA)
     return frame
 
 
@@ -397,14 +397,20 @@ class AudioRecorder:
 
     def finish(self, session_dir, stamp):
         """Stop capture and write a 16-bit WAV. Returns the Path or None."""
-        if not self.ok:
+        if self.stream is not None:
+            try:
+                self.stream.stop()
+            except Exception:
+                logging.warning("audio stream stop failed")
+            finally:
+                try:
+                    self.stream.close()
+                except Exception:
+                    logging.warning("audio stream close failed")
+                self.stream = None
+        was_ok, self.ok = self.ok, False
+        if not was_ok:
             return None
-        try:
-            self.stream.stop()
-            self.stream.close()
-        except Exception:
-            pass
-        self.stream = None
         if not self.blocks:
             return None
         pcm = np.concatenate(self.blocks, axis=0)   # (n,) mono or (n, ch)
@@ -447,7 +453,7 @@ class Recorder:
         return self.cam_writer is not None
 
     def _open_segment(self):
-        self.stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         self.session_dir.mkdir(parents=True, exist_ok=True)
         fourcc = cv2.VideoWriter_fourcc(*"MJPG")
         self.cam_path = self.session_dir / f"camera_{self.stamp}.avi"
@@ -456,6 +462,12 @@ class Recorder:
                                           self.cam_size)
         self.scr_writer = cv2.VideoWriter(str(self.scr_path), fourcc, SCR_FPS,
                                           SCREEN_SIZE)
+        if not self.cam_writer.isOpened() or not self.scr_writer.isOpened():
+            self._close()
+            if self._audio is not None:
+                self._audio.finish(self.session_dir, self.stamp)
+            raise RuntimeError("Could not open recording files. Check available disk space.")
+        security.harden(self.session_dir)
         self._t0 = time.monotonic()
         self._cam_n = [0]
         self._scr_n = [0]
@@ -467,13 +479,21 @@ class Recorder:
         h, w = cam_frame.shape[:2]
         self.cam_size = (w, h)
         self.session_dir = self.root / dt.datetime.now().strftime(
-            "session_%Y%m%d_%H%M%S")
+            "session_%Y%m%d_%H%M%S_%f")
         # Open the microphone first so audio and video timelines start
         # together (the device open can take a moment).
         self._audio = AudioRecorder()
-        self._audio.start()
-        self.started = time.time()
-        self._open_segment()
+        try:
+            self._audio.start()
+            self.started = time.time()
+            self._open_segment()
+        except Exception:
+            self._close()
+            try:
+                self._audio.finish(self.session_dir, self.stamp)
+            except Exception:
+                logging.exception("audio cleanup after recording setup failure")
+            raise
 
     def _emit(self, writer, frame, fps, state):
         """Write frames on a fixed monotonic schedule so the frame count
@@ -487,7 +507,7 @@ class Recorder:
         n = min(n, fps * 2)          # bound a single catch-up burst
         for _ in range(n):
             writer.write(frame)
-        state[0] += n
+        state[0] = target
 
     def write_cam(self, cam_frame):
         if (cam_frame.shape[1], cam_frame.shape[0]) != self.cam_size:
@@ -523,9 +543,9 @@ class Recorder:
             cmd = [ffmpeg, "-y", "-i", str(src), "-i", str(wav_path),
                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
-                   "-shortest", "-movflags", "+faststart", str(dst)]
+                   "-af", "apad", "-shortest", "-movflags", "+faststart", str(dst)]
             try:
-                r = subprocess.run(cmd, capture_output=True, text=True)
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
                 if r.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
                     src.unlink(missing_ok=True)
                     print(f"[guard] A/V -> {dst}")
@@ -544,9 +564,11 @@ class Recorder:
             return
         dur = time.time() - self.started
         wav = None
-        if self._audio is not None:
-            wav = self._audio.finish(self.session_dir, self.stamp)
-        self._close()
+        try:
+            if self._audio is not None:
+                wav = self._audio.finish(self.session_dir, self.stamp)
+        finally:
+            self._close()
         self._mux(wav)
         print(f"[guard] STOP ({dur:.1f}s) -> {self.session_dir}")
 
@@ -564,6 +586,8 @@ def owner_score(aligned_face):
     n = np.linalg.norm(feat)
     if n:
         feat = feat / n
+    if not np.isfinite(n) or n <= 0 or OWNER_EMB.shape[1] != feat.size:
+        return -1.0
     return float((OWNER_EMB @ feat).max())
 
 
@@ -591,92 +615,54 @@ def save_intruder_snapshot(frame):
     """Save a timestamped intruder frame under SNAPSHOTS_DIR. Returns path."""
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     path = SNAPSHOTS_DIR / f"intruder_{stamp}.jpg"
-    cv2.imwrite(str(path), frame)
+    SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(path), frame):
+        raise OSError("Could not save event snapshot")
+    security.harden(path)
     return path
 
 
-def analyze(frame, threshold=None, with_scores=False):
-    """Return (trigger_boxes, owner_boxes) or, with ``with_scores=True``,
-    (trigger_boxes, owner_boxes, face_scores).
+def analyze(frame, threshold=None, with_scores=False, strict=False):
+    """Analyze actual faces only. Never substitute bodies for unknown faces.
 
-    Enrolled mode: only faces that do NOT match an enrolled owner
-    trigger recording; owner faces are returned separately (drawn cyan in
-    the preview) and never start or sustain a recording.
-
-    Not enrolled: any face, or - when no face is visible - any body,
-    triggers.
-
-    Fail closed: detector errors fall back to body detection, and a face
-    is only ever excluded when the owner match positively succeeds.
-    An exception from any stage can never classify a frame as known.
-
-    ``threshold`` overrides OWNER_THRESHOLD for this call (e.g. the
-    settings dialog's sensitivity slider); None uses the stored default.
+    One bounded-resolution YuNet pass retains real landmarks for SFace.
+    Inference failures are surfaced, not reported as a clear camera feed.
     """
     triggers, owners, scores = [], [], []
-    thr = OWNER_THRESHOLD if threshold is None else float(threshold)
-    detection_ok = True
-
-    if FACE_DET is not None:
+    empty = (triggers, owners, scores) if with_scores else (triggers, owners)
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or not frame.size:
+        return empty
+    with MODEL_LOCK:
+        if FACE_DET is None:
+            if strict:
+                raise RuntimeError("Face detector is unavailable; monitoring stopped.")
+            return empty
+        thr = OWNER_THRESHOLD if threshold is None else float(threshold)
+        if not np.isfinite(thr) or not 0.25 <= thr <= 0.45:
+            thr = 0.34
+        h, w = frame.shape[:2]
+        scale = min(1.0, 960.0 / max(h, w))
+        image = cv2.resize(frame, (round(w * scale), round(h * scale))) if scale < 1 else frame
         try:
-            # Multi-scale detection: run at native resolution and 1.5x for better
-            # recall on small/distant faces and partial occlusions
-            h, w = frame.shape[:2]
-            all_faces = []
-            for scale in (1.0, 1.5):
-                sw, sh = int(w * scale), int(h * scale)
-                FACE_DET.setInputSize((sw, sh))
-                if scale != 1.0:
-                    scaled = cv2.resize(frame, (sw, sh))
-                    _score, faces = FACE_DET.detect(scaled)
-                    if faces is not None:
-                        # Scale boxes back to original frame coordinates
-                        faces[:, :4] /= scale
-                else:
-                    _score, faces = FACE_DET.detect(frame)
-                if faces is not None:
-                    all_faces.append(faces)
+            FACE_DET.setInputSize((image.shape[1], image.shape[0]))
+            _, faces = FACE_DET.detect(image)
         except Exception:
-            logging.exception("face detector failed - falling back to body "
-                              "detection (fail closed)")
+            logging.exception("face detector failed")
             security.audit("detection_failed")
-            detection_ok = False
-            all_faces = []
-        if all_faces:
-            faces = np.vstack(all_faces)
-            # Simple NMS to merge overlapping detections from multi-scale
-            faces = _nms(faces, iou_thresh=0.4)
-            for row in faces:
+            if strict:
+                raise RuntimeError("Face detection failed; monitoring stopped.")
+            return empty
+        if faces is not None:
+            for detected in faces:
+                row = detected.copy()
+                # Box AND all five landmark pairs belong to the scaled image.
+                row[:14] /= scale
+                if not np.all(np.isfinite(row)) or min(row[2:4]) < 32 or row[-1] < 0.85:
+                    continue
                 box = tuple(int(v) for v in row[:4])
-                det_score = float(row[-1])
                 is_owner, sim = _match_owner(frame, row, thr)
-                scores.append((det_score, sim))
-                if is_owner:
-                    owners.append(box)
-                else:
-                    triggers.append(box)
-
-    # Body/haar fallback: used when no owner is enrolled (any person
-    # triggers) and whenever face detection itself failed - a broken
-    # detector must never leave a frame silently unexamined.
-    if (OWNER_EMB is None or not detection_ok) and not triggers:
-        try:
-            if not triggers and FACE_DET is None and FACE_CASCADE is not None:
-                small = cv2.resize(frame, None, fx=0.5, fy=0.5)
-                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-                for (x, y, w, h) in FACE_CASCADE.detectMultiScale(
-                        gray, scaleFactor=1.2, minNeighbors=6, minSize=(40, 40)):
-                    triggers.append((int(x * 2), int(y * 2), int(w * 2), int(h * 2)))
-            if not triggers and HOG is not None:
-                small = cv2.resize(frame, None, fx=0.5, fy=0.5)
-                rects, _weights = HOG.detectMultiScale(small, winStride=(8, 8),
-                                                       scale=1.05, hitThreshold=0.5)
-                for (x, y, w, h) in rects:
-                    triggers.append((int(x * 2), int(y * 2), int(w * 2), int(h * 2)))
-        except Exception:
-            logging.exception("fallback detection failed - frame yields no "
-                              "owner match (fail closed)")
-
+                scores.append((float(row[-1]), sim))
+                (owners if is_owner else triggers).append(box)
     return (triggers, owners, scores) if with_scores else (triggers, owners)
 
 
@@ -697,240 +683,33 @@ def detection_confidence(scores, threshold=None):
     return round(best * 100, 1)
 
 
-def _nms(boxes, iou_thresh=0.4):
-    """Non-maximum suppression on [x, y, w, h, score] boxes."""
-    if boxes is None or len(boxes) == 0:
-        return boxes
-    x1 = boxes[:, 0]
-    y1 = boxes[:, 1]
-    x2 = boxes[:, 0] + boxes[:, 2]
-    y2 = boxes[:, 1] + boxes[:, 3]
-    scores = boxes[:, -1]
-    areas = (x2 - x1) * (y2 - y1)
-    order = scores.argsort()[::-1]
-    keep = []
-    while order.size > 0:
-        i = order[0]
-        keep.append(i)
-        xx1 = np.maximum(x1[i], x1[order[1:]])
-        yy1 = np.maximum(y1[i], y1[order[1:]])
-        xx2 = np.minimum(x2[i], x2[order[1:]])
-        yy2 = np.minimum(y2[i], y2[order[1:]])
-        w = np.maximum(0.0, xx2 - xx1)
-        h = np.maximum(0.0, yy2 - yy1)
-        inter = w * h
-        iou = inter / (areas[i] + areas[order[1:]] - inter + 1e-6)
-        order = order[1:][iou <= iou_thresh]
-    return boxes[keep]
-
-
 def grab_screen(sct, monitor):
     img = np.asarray(sct.grab(monitor))
     bgr = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
     return cv2.resize(bgr, SCREEN_SIZE)
 
 
-def timed_out(args, t0):
-    return bool(args.duration) and (time.time() - t0) > args.duration
-
-
-def record_session(cap, first_frame, rec, sct, monitor, args, t0,
-                   stop_check=None):
-    """Record webcam + screen until STALE_SECONDS pass with no triggering face.
-
-    Returns True if the user quit from the preview window (or --duration
-    expired); the caller releases the camera and handles final cleanup.
-    ``stop_check`` (optional callable) lets a Windows service stop cleanly.
-    """
-    rec.start(first_frame)
-    if not args.no_beep:
-        beep()
-    last_seen = time.time()
-    bad_reads = 0
-
-    while True:
-        if stop_check and stop_check():
-            rec.stop()
-            return True
-        ok, frame = cap.read()
-        if not ok:
-            bad_reads += 1
-            if bad_reads > MAX_BAD_READS:
-                print("[guard] camera stopped delivering frames - resampling")
-                rec.stop()
-                return False
-            time.sleep(0.1)
-            continue
-        bad_reads = 0
-
-        now = time.time()
-        if timed_out(args, t0):
-            return True
-
-        triggers, owners = analyze(frame)
-        found = bool(triggers)
-        if found:
-            last_seen = now
-            try:
-                save_intruder_snapshot(frame)
-            except Exception as e:
-                logging.warning("intruder snapshot failed: %s", e)
-        if not found and now - last_seen > STALE_SECONDS:
-            rec.stop()
-            return False                     # stranger left -> back to idle
-
-        annotated = stamp_overlay(frame.copy(), True, found)
-        for (x, y, w, h) in triggers:
-            cv2.rectangle(annotated, (x, y), (x + w, y + h), (0, 255, 0), 2)
-        for (x, y, w, h) in owners:
-            cv2.rectangle(annotated, (x, y), (x + w, y + h), (255, 255, 0), 2)
-
-        rec.write_cam(annotated)
-        try:
-            screen = grab_screen(sct, monitor)
-        except Exception:
-            screen = np.zeros((SCREEN_SIZE[1], SCREEN_SIZE[0], 3), np.uint8)
-        screen = stamp_overlay(screen, True, False)
-        rec.write_screen(screen)
-
-        if not args.no_preview:
-            cv2.imshow("SentinelFace (press q to quit)", annotated)
-            if cv2.waitKey(1) & 0xFF == ord("q"):
-                return True
-
-
 def main(argv=None, stop_check=None):
-    """Run the duty-cycled monitor.
-
-    stop_check: optional callable returning True when asked to stop (used
-    by the Windows service to shut down cleanly).
-    """
-    ap = argparse.ArgumentParser(description="Record webcam + screen when a stranger appears")
-    ap.add_argument("--camera", type=int, default=0, help="preferred camera index")
-    ap.add_argument("--no-preview", action="store_true", help="hide the live window")
-    ap.add_argument("--duration", type=float, default=0, help="auto-quit after N seconds")
-    ap.add_argument("--no-beep", action="store_true", help="silent on record start")
+    """CLI/service adapter around the same continuous engine as the GUI."""
+    from monitoring import MonitorEngine
+    from gui.settings_store import load_settings
+    ap = argparse.ArgumentParser(description="Monitor for unknown faces")
+    ap.add_argument("--camera", type=int, default=0)
+    ap.add_argument("--no-preview", action="store_true", help="Compatibility flag; monitoring is headless")
+    ap.add_argument("--duration", type=float, default=0)
+    ap.add_argument("--no-beep", action="store_true")
     args = ap.parse_args(argv)
-
-    rec = Recorder(RECORD_DIR)
-    sct = mss.MSS()
-    monitor = sct.monitors[1]           # primary monitor
-    t0 = time.time()
-    cap = None
-    printed_cam = False
-    camera_errors = 0
-
-    # Tamper-resistant PID file (DPAPI-sealed): a plain-text or forged
-    # file fails verification and is discarded.
+    settings = load_settings()
+    settings["camera_index"] = args.camera
+    if args.no_beep:
+        settings["audio_alerts"] = False
+    engine = MonitorEngine(settings, stop_check=stop_check, duration=args.duration)
     security.write_pid(PID_FILE)
-
-    print("[guard] running (duty-cycle: camera samples every "
-          f"{CYCLE_SECONDS:.0f}s, LED off between samples)")
-    if OWNER_EMB is not None:
-        print("[guard] mode: enrolled faces excluded - only strangers trigger recording")
-    else:
-        print("[guard] mode: no owner enrolled - any person triggers recording "
-              "(run setup to enroll faces)")
-    security.audit("monitor_start", pid=os.getpid(),
-                   enrolled=OWNER_EMB is not None)
-
     try:
-        if not detection_ready():
-            # Never silently run "monitoring" with no ability to detect:
-            # surface the failure to the caller (service log / GUI banner).
-            security.audit("detection_unavailable")
-            raise RuntimeError(
-                "no face/body detector available - refusing to claim "
-                "monitoring (fail closed)")
-        while True:
-            # ---- IDLE: camera released, LED dark, wait for next sample ----
-            security.write_state("idle")
-            wait_until = time.time() + CYCLE_SECONDS
-            while time.time() < wait_until:
-                if timed_out(args, t0) or (stop_check and stop_check()):
-                    return
-                if not args.no_preview:
-                    cv2.imshow("SentinelFace (press q to quit)", idle_placeholder())
-                    if cv2.waitKey(100) & 0xFF == ord("q"):
-                        return
-                else:
-                    time.sleep(0.2)
-
-            # ---- SAMPLE: camera on for a moment, look for a stranger ----
-            try:
-                cap, idx = open_camera(args.camera)
-                camera_errors = 0
-            except RuntimeError as e:
-                # Camera unavailable: retry quietly instead of dying.
-                # Fail closed - with no frame there is never a "known" face.
-                camera_errors += 1
-                if camera_errors == 1:
-                    logging.error("camera unavailable - retrying: %s", e)
-                    security.audit("camera_unavailable")
-                    print(f"[guard] {e}")
-                security.write_state("no-camera")
-                if stop_check and stop_check():
-                    return
-                time.sleep(max(CYCLE_SECONDS, 5.0))
-                continue
-            if not printed_cam:
-                print(f"[guard] using camera {idx}")
-                printed_cam = True
-            security.write_state("monitoring")
-            hits = 0
-            frame = None
-            for _ in range(SAMPLE_FRAMES):
-                if stop_check and stop_check():
-                    break
-                ok, frame = cap.read()
-                if not ok:
-                    break
-                triggers, owners = analyze(frame)
-                if triggers:
-                    hits += 1
-                if not args.no_preview:
-                    shown = stamp_overlay(frame.copy(), False, bool(triggers))
-                    for (x, y, w, h) in triggers:
-                        cv2.rectangle(shown, (x, y), (x + w, y + h), (0, 255, 0), 2)
-                    for (x, y, w, h) in owners:
-                        cv2.rectangle(shown, (x, y), (x + w, y + h), (255, 255, 0), 2)
-                    cv2.imshow("SentinelFace (press q to quit)", shown)
-                    if cv2.waitKey(1) & 0xFF == ord("q"):
-                        return
-                if hits >= MIN_SAMPLE_HITS:
-                    break
-
-            if stop_check and stop_check():
-                cap.release()
-                return
-
-            if hits >= MIN_SAMPLE_HITS and frame is not None:
-                security.audit("recording_start")
-                quit_requested = record_session(cap, frame, rec, sct, monitor,
-                                               args, t0, stop_check=stop_check)
-                if quit_requested:
-                    return
-                print("[guard] stranger left - camera released (LED off), back to idle")
-
-            cap.release()
-            cap = None
-            security.write_state("camera_off")   # LED dark between samples
-    except KeyboardInterrupt:
-        pass
+        engine.run()
     finally:
-        rec.stop()
-        if cap is not None:
-            cap.release()
-        cv2.destroyAllWindows()
         security.clear_pid(PID_FILE, pid=os.getpid())
-        security.audit("monitor_stop")
-        security.write_state("stopped")
-        print("[guard] exited")
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception:
-        logging.exception("fatal error")   # no console - keep it in guard.log
-        raise
+    main()

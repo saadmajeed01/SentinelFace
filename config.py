@@ -48,8 +48,8 @@ MODEL_URLS = {
 }
 
 # Pinned model integrity (security: refuse to load anything else).
-# Verified before every load; a mismatch quarantines the file and the
-# monitor falls back to body-only detection instead of trusting it.
+# Verified before every load; a mismatch refuses the model and
+# monitoring cannot start until valid face models are available.
 MODEL_SHA256 = {
     YUNET_NAME:
         "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
@@ -62,36 +62,27 @@ MODEL_SIZES = {
 }
 
 # ------------------------------------------------------------------ runtime
-STALE_SECONDS = 10.0        # stop recording this long after last stranger
-CYCLE_SECONDS = 5.0         # idle gap between camera samples
-SAMPLE_FRAMES = 8           # frames captured per idle sample
-MIN_SAMPLE_HITS = 2         # triggering frames inside one sample to start
+STALE_SECONDS = 10.0        # stop recording this long after last unknown face
+ANALYSIS_FPS = 8
+CONFIRMATION_HITS = 3
+TRACK_GRACE_SECONDS = 3.0
+EVENT_COOLDOWN_SECONDS = 20.0
 CAM_FPS = 20                # camera video framerate
 SCR_FPS = 10                # screen video framerate
 SCREEN_SIZE = (1280, 720)   # recorded screen resolution
-MAX_BAD_READS = 50          # give up on a camera that stops delivering frames
+MAX_BAD_READS = 10          # give up on a camera that stops delivering frames
 AUDIO_MAX_SECONDS = 900     # cap the in-memory audio buffer (15 min)
 
 # Enrollment defaults (dynamic count replaces the old hard limit of 4)
-DEFAULT_PEOPLE = 1
 MIN_PERSON_SAMPLES = 20
-NEAR_DUPLICATE = 0.98
 
 # Detection sensitivity presets (mapped to SFace cosine threshold range)
-# Lower = stricter (fewer false positives, stricter matching)
+# Higher = stricter identity matching; lower = more faces accepted as trusted
 SENSITIVITY_PRESETS = {
     "Low (strict)": 0.45,
     "Medium (balanced)": 0.34,
     "High (sensitive)": 0.25,
 }
-
-FROZEN = __import__("sys").getfrozen() if hasattr(__import__("sys"), "getfrozen") else bool(
-    getattr(__import__("sys"), "frozen", False)
-)
-
-def is_frozen():
-    return getattr(__import__("sys"), "frozen", False)
-
 
 # ------------------------------------------------------- download allowlist
 # Only these HTTPS hosts may be used for the automatic model / prerequisite

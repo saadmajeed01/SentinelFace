@@ -11,12 +11,15 @@ Build-safe by design:
 from pathlib import Path
 
 import cv2
+import hashlib
+import config
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 _ROOT = Path(SPECPATH) if 'SPECPATH' in globals() else Path('.')
 _cv2_data = Path(cv2.__file__).parent / 'data'
 
 datas = [
+    ('gui/icon.ico', 'gui'),
     ('gui/styles.qss', 'gui'),
     ('gui/styles_light.qss', 'gui'),
     (str(_cv2_data), 'cv2/data'),
@@ -27,6 +30,9 @@ datas = [
 models_dir = _ROOT / 'models'
 if models_dir.is_dir() and any(models_dir.glob('*.onnx')):
     for model in models_dir.glob('*.onnx'):
+        expected = config.MODEL_SHA256.get(model.name)
+        if expected is None or hashlib.sha256(model.read_bytes()).hexdigest() != expected:
+            raise ValueError(f'Refusing unverified model: {model.name}')
         datas.append((str(model), 'models'))
     print(f'[spec] bundling {len(list(models_dir.glob("*.onnx")))} model(s)')
 

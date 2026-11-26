@@ -21,6 +21,7 @@ if str(_ROOT) not in sys.path:
 
 import numpy as np
 
+from tests import support
 import config
 import guard
 import enroll
@@ -36,7 +37,8 @@ class EnableNowTests(unittest.TestCase):
         from gui import permissions
         with mock.patch.object(permissions, "desktop_camera_state",
                                return_value="denied"), \
-             mock.patch("os.startfile") as startfile, \
+             mock.patch("os.startfile", create=True) as startfile, \
+             mock.patch.dict(sys.modules, {"winreg": mock.MagicMock()}), \
              mock.patch("winreg.SetValueEx") as setval:
             ok, msg = permissions.enable_desktop_camera()
         self.assertFalse(ok)                 # never claim success
@@ -48,7 +50,7 @@ class EnableNowTests(unittest.TestCase):
         from gui import permissions
         with mock.patch.object(permissions, "desktop_camera_state",
                                return_value="denied"), \
-             mock.patch("os.startfile", side_effect=OSError("blocked")), \
+             mock.patch("os.startfile", create=True, side_effect=OSError("blocked")), \
              mock.patch.object(permissions, "open_camera_settings",
                                return_value=False) as opened:
             ok, msg = permissions.enable_desktop_camera()
@@ -62,7 +64,7 @@ class EnableNowTests(unittest.TestCase):
         states = iter(["denied", "denied", "allowed"])
         with mock.patch.object(permissions, "desktop_camera_state",
                                side_effect=lambda: next(states)), \
-             mock.patch("os.startfile"):
+             mock.patch("os.startfile", create=True):
             ok, _ = permissions.enable_desktop_camera()
             self.assertFalse(ok)
             self.assertTrue(permissions.wait_for_camera_access(
@@ -136,7 +138,7 @@ class SingleFaceEnrollmentTests(unittest.TestCase):
     def test_threshold_calibration_clamped(self):
         # Identical embeddings -> similarity 1.0 -> clamped to ceiling 0.42.
         self.assertAlmostEqual(enroll._compute_threshold(
-            np.ones((3, 4)), np.zeros(3)), 0.42)
+            np.ones((3, 4)), np.zeros(3)), 0.45)
         # Orthogonal embeddings -> similarity 0.0 -> clamped to floor 0.25.
         self.assertAlmostEqual(enroll._compute_threshold(
             np.eye(3, dtype=np.float32), np.zeros(3)), 0.25)
@@ -159,12 +161,13 @@ class SingleFaceEnrollmentTests(unittest.TestCase):
 
 
 # --------------------------------------------- 0.3 service registration
+@unittest.skipUnless(os.name == "nt", "Windows service integration")
 class ServiceRegistrationTests(unittest.TestCase):
     def test_registration_metadata(self):
         import service
         self.assertEqual(service.SERVICE_NAME, "SentinelFaceMonitor")
         self.assertEqual(service.SERVICE_DISPLAY_NAME, "SentinelFace Monitor")
-        self.assertIn("duty-cycled", service.SERVICE_DESCRIPTION.lower())
+        self.assertIn("continuous", service.SERVICE_DESCRIPTION.lower())
         self.assertEqual(service.SentinelFaceService._svc_name_,
                          service.SERVICE_NAME)
         self.assertEqual(service.SentinelFaceService._svc_display_name_,
@@ -214,7 +217,8 @@ class CloseToTrayTests(unittest.TestCase):
         fake_thread.isRunning.return_value = True
         w._monitor_thread = fake_thread
         event = mock.Mock()
-        with mock.patch.object(w, "hide") as hide, \
+        with mock.patch("PyQt6.QtWidgets.QSystemTrayIcon.isSystemTrayAvailable", return_value=True), \
+             mock.patch.object(w, "hide") as hide, \
              mock.patch("PyQt6.QtWidgets.QApplication.quit") as quit_app:
             w.closeEvent(event)
         self.assertTrue(hide.called)
@@ -295,43 +299,26 @@ class FaceCropAndAutoAngleTests(unittest.TestCase):
         self.assertLess(crop.shape[0] * crop.shape[1],
                         frame.shape[0] * frame.shape[1])
 
-    def test_all_checkpoints_reached_automatically(self):
-        from PyQt6.QtWidgets import QApplication
-        app = QApplication.instance() or QApplication([])
-        from gui import enrollment_wizard as ew
-        wiz = ew.EnrollmentWizard()
-        wiz.POSES = [("F", "front"), ("L", "left"), ("R", "right"),
-                     ("U", "up"), ("S", "smile")]
-        wiz.SAMPLES_PER_POSE = 2
-        wiz._face_box = (100, 100, 60, 60)
-        wiz._last_frame = np.zeros((240, 320, 3), np.uint8)
-        wiz.step_index = 0
-        visited = []
-        def advance(i):
-            visited.append(i)
-            wiz.step_index = i
-            if i >= len(wiz.POSES):
-                wiz._finish_person()
-        wiz._advance_pose = advance
-        wiz._finish_person = mock.Mock()
-        vectors = [np.eye(16, dtype=np.float32)[i % 16] for i in range(64)]
-        wiz._advance_pose(0)          # wizard starts at checkpoint 0
-        with mock.patch.object(ew.enroll, "_embed", side_effect=vectors):
-            for _ in range(20):
-                wiz._try_capture_pose(wiz._last_frame)
-                if wiz._finish_person.called:
-                    break
-        # final index == len(POSES) is the auto-finish signal
-        self.assertEqual(set(visited), set(range(len(wiz.POSES) + 1)))
-        self.assertTrue(wiz._finish_person.called)
+    def test_capture_uses_real_frame_and_landmarks(self):
+        from gui.enrollment_wizard import EnrollmentWizard
+        wiz = EnrollmentWizard()
+        wiz._show_person_step()
+        frame = np.full((200, 200, 3), 120, np.uint8)
+        row = np.array([20, 20, 120, 120] + [60, 60] * 5 + [0.95], np.float32)
+        wiz._face_row = row
+        vector = np.ones(128, np.float32) / np.sqrt(128)
+        with mock.patch.object(enroll, '_embed', return_value=vector) as embed:
+            for _ in range(wiz.progress.maximum()):
+                wiz._try_capture_pose(frame)
+        self.assertTrue(wiz.btnNext.isEnabled())
+        self.assertIs(embed.call_args.args[0], frame)
+        np.testing.assert_array_equal(embed.call_args.args[1], row)
+        self.assertEqual(len(wiz.all_feats), 24)
+        wiz.reject()
 
-    def test_pose_synthesis_varies_frame(self):
-        from gui.enrollment_wizard import synthesize_pose
-        frame = np.zeros((120, 120, 3), np.uint8)
-        frame[30:90, 30:90] = 255
-        base = synthesize_pose(frame, "FACE FORWARD")
-        left = synthesize_pose(frame, "LOOK LEFT")
-        self.assertFalse(np.array_equal(base, left))
+    def test_no_synthetic_pose_generation(self):
+        from gui import enrollment_wizard
+        self.assertFalse(hasattr(enrollment_wizard, 'synthesize_pose'))
 
 
 # ------------------------------------------ 0.7 / Phase 5 build resilience
@@ -361,59 +348,25 @@ class BuildResilienceTests(unittest.TestCase):
 # ------------------------------------------------- Phase 1 duty-cycle logic
 class DutyCycleTests(unittest.TestCase):
     def test_constants_match_design(self):
-        self.assertEqual(config.CYCLE_SECONDS, 5.0)
-        self.assertEqual(config.SAMPLE_FRAMES, 8)
+        self.assertEqual(config.ANALYSIS_FPS, 8)
+        self.assertEqual(config.CONFIRMATION_HITS, 3)
         self.assertEqual(config.STALE_SECONDS, 10.0)
         self.assertEqual(config.CAM_FPS, 20)
         self.assertEqual(config.SCR_FPS, 10)
-        self.assertLess(config.MIN_SAMPLE_HITS, config.SAMPLE_FRAMES)
+        self.assertLess(config.CONFIRMATION_HITS, config.ANALYSIS_FPS)
 
-    def test_led_off_between_samples(self):
-        """open_camera -> sample -> release, repeating; camera released idle."""
-        from gui.monitor_thread import MonitorThread
-        t = MonitorThread()
-        cap = mock.MagicMock()
-        cap.isOpened.return_value = True
-        frames = [(True, np.zeros((32, 32, 3), np.uint8))] * config.SAMPLE_FRAMES
-        cap.read.side_effect = frames
-        opened, released = [], []
-        def fake_open(idx):
-            opened.append(idx)
-            if len(opened) >= 2:      # stop after the first complete sample
-                t._running = False
-            return cap, idx
-        cap.release.side_effect = lambda: released.append(1)
-        t._running = True
-        t._duration = 0.0
-        with mock.patch.object(guard, "open_camera", side_effect=fake_open), \
-             mock.patch.object(guard, "analyze",
-                               return_value=([], [], [])), \
-             mock.patch("time.sleep", return_value=None), \
-             mock.patch("mss.MSS") as mss_mock, \
-             mock.patch.object(guard, "Recorder"):
-            mss_mock.return_value.monitors = [None, {"left": 0, "top": 0,
-                                                     "width": 640, "height": 480}]
-            t._loop()
-        self.assertGreaterEqual(len(opened), 1)
-        self.assertGreaterEqual(len(released), 1)
-
-    def test_unknown_face_triggers_recording_decision(self):
-        frame = np.zeros((32, 32, 3), np.uint8)
-        with mock.patch.object(guard, "FACE_DET", None), \
-             mock.patch.object(guard, "OWNER_EMB", None), \
-             mock.patch.object(guard, "HOG", mock.Mock(
-                 detectMultiScale=mock.Mock(
-                     return_value=(np.array([[0, 0, 20, 20]]), None)))):
-            triggers, owners = guard.analyze(frame)
-        self.assertTrue(triggers, "unknown face/body must trigger")
-        self.assertEqual(owners, [])
+    def test_bodies_never_trigger_unknown_face_alerts(self):
+        with mock.patch.object(guard, 'FACE_DET', None), \
+             mock.patch.object(guard, 'HOG') as hog:
+            self.assertEqual(guard.analyze(np.zeros((64, 64, 3), np.uint8)), ([], []))
+            hog.detectMultiScale.assert_not_called()
 
     def test_enrolled_face_never_records(self):
         """Positive owner match yields no trigger, only an owner box."""
         class _Det:
             def setInputSize(self, *a): pass
             def detect(self, frame):
-                row = np.array([[0, 0, 20, 20, 0.9] + [0] * 8], np.float32)
+                row = np.array([[0, 0, 40, 40] + [10, 10] * 5 + [0.95]], np.float32)
                 return 0.9, row
         class _Rec:
             def alignCrop(self, frame, row): return frame
@@ -457,9 +410,9 @@ class DutyCycleTests(unittest.TestCase):
                     "stale_seconds": 999, "theme": "bogus",
                     "audio_alerts": "yes"})
                 data = settings_store.load_settings()
-                self.assertLessEqual(data["sensitivity"], 0.42)
+                self.assertLessEqual(data["sensitivity"], 0.45)
                 self.assertGreaterEqual(data["sensitivity"], 0.25)
-                self.assertGreaterEqual(data["cycle_seconds"], 1)
+                self.assertNotIn("cycle_seconds", data)
                 self.assertLessEqual(data["stale_seconds"], 120)
                 self.assertIn(data["theme"], ("dark", "light", "system"))
                 self.assertIsInstance(data["audio_alerts"], bool)
@@ -477,13 +430,10 @@ class DutyCycleTests(unittest.TestCase):
             with mock.patch.object(guard, "HOG", hog):
                 triggers, owners = guard.analyze(frame)
             self.assertEqual((triggers, owners), ([], []))
-            # multiple people in frame -> every one is a trigger
-            hog.detectMultiScale.return_value = (
-                np.array([[0, 0, 10, 10], [20, 20, 10, 10]]), None)
+            # Body-only detections are NOT unknown-face events.
+            hog.detectMultiScale.return_value = (np.array([[0, 0, 10, 10]]), None)
             with mock.patch.object(guard, "HOG", hog):
-                triggers, owners = guard.analyze(frame)
-            self.assertEqual(len(triggers), 2)
-            self.assertEqual(owners, [])
+                self.assertEqual(guard.analyze(frame), ([], []))
 
     def test_state_survives_app_restart(self):
         """owner.npz + settings.json survive a process restart."""
@@ -501,7 +451,7 @@ class DutyCycleTests(unittest.TestCase):
                 data = enroll_mod.load_owner()
                 settings = settings_store.load_settings()
                 self.assertEqual(data["embeddings"].shape[0], 3)
-                self.assertTrue(0.25 <= data["threshold"] <= 0.42)
+                self.assertTrue(0.25 <= data["threshold"] <= 0.45)
                 self.assertEqual(settings["theme"], "light")
                 self.assertAlmostEqual(settings["sensitivity"], 0.31)
             finally:
@@ -527,14 +477,13 @@ class DutyCycleTests(unittest.TestCase):
 
 # ------------------------------------------------- Phase 2 performance
 class PerformanceBudgetTests(unittest.TestCase):
-    def test_sample_fits_one_second_window(self):
-        """8 mocked frames of analysis must fit the ~1 s sample window."""
-        frame = np.zeros((480, 640, 3), np.uint8)
-        t0 = time.perf_counter()
-        for _ in range(config.SAMPLE_FRAMES):
-            guard._nms(np.array([[0, 0, 10, 10, 0.9]], np.float32))
-        elapsed = time.perf_counter() - t0
-        self.assertLess(elapsed, 1.0, f"sample took {elapsed:.3f}s")
+    def test_tracker_handles_one_second_of_observations_quickly(self):
+        from monitoring import UnknownTracker
+        tracker = UnknownTracker()
+        start = time.perf_counter()
+        for i in range(config.ANALYSIS_FPS):
+            tracker.update([(10,10,100,100)], now=i/config.ANALYSIS_FPS)
+        self.assertLess(time.perf_counter() - start, 1)
 
     def test_no_growth_across_many_cycles(self):
         """Repeated sample preprocessing must not leak memory."""

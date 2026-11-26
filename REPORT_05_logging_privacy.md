@@ -1,3 +1,6 @@
+> Historical v2.0 report. Current behavior, validation and release gates are
+> documented in [AUDIT.md](AUDIT.md), [README.md](README.md) and [GONOGO.md](GONOGO.md).
+
 # REPORT_05 — Logging Hygiene, Consent & Privacy Controls
 
 **Scope:** `security.py`, GUI (`enrollment_wizard`, `face_manager`,

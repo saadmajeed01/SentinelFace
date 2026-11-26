@@ -6,15 +6,13 @@ removing existing ones at any time after installation. Changes persist to
 owner.npz and take effect on the next monitoring cycle.
 """
 
-from pathlib import Path
 
-import cv2
 import numpy as np
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QListWidget, QListWidgetItem, QMessageBox, QInputDialog, QScrollArea,
+    QListWidget, QListWidgetItem, QMessageBox, QInputDialog,
 )
 
 import config
@@ -53,11 +51,16 @@ class FaceManager(QWidget):
 
         self.list = QListWidget()
         self.list.setIconSize(QSize(96, 96))
-        self.list.setMinimumHeight(300)
+        self.list.setMinimumHeight(160)
+        self.emptyLabel = QLabel("No trusted people yet\n\nAdd a face to exclude it from unknown-face alerts.", self.list.viewport())
+        self.emptyLabel.setWordWrap(True)
+        self.emptyLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout = QVBoxLayout(self.list.viewport())
+        empty_layout.addWidget(self.emptyLabel)
         lay.addWidget(self.list, 1)
 
         btnRow = QHBoxLayout()
-        self.btnAdd = QPushButton("Add New Face")
+        self.btnAdd = QPushButton("Add Face")
         self.btnAdd.setProperty("class", "primary")
         self.btnAdd.clicked.connect(self.add_face)
         self.btnRemove = QPushButton("Remove Selected")
@@ -72,20 +75,27 @@ class FaceManager(QWidget):
             "Delete every piece of personal data: enrolled faces, "
             "recordings, intruder snapshots and logs.")
         self.btnErase.clicked.connect(self.erase_all_data)
-        self.btnRefresh = QPushButton("Refresh")
-        self.btnRefresh.setProperty("class", "ghost")
-        self.btnRefresh.clicked.connect(self.refresh)
+        self.btnRename = QPushButton("Rename", clicked=self.rename_selected)
         btnRow.addWidget(self.btnAdd)
-        btnRow.addWidget(self.btnRefresh)
+        btnRow.addWidget(self.btnRename)
         btnRow.addStretch(1)
         btnRow.addWidget(self.btnRemove)
-        btnRow.addWidget(self.btnRemoveAll)
-        btnRow.addWidget(self.btnErase)
         lay.addLayout(btnRow)
+        privacy = QHBoxLayout()
+        privacy.addWidget(self.btnRemoveAll)
+        privacy.addStretch()
+        privacy.addWidget(self.btnErase)
+        lay.addLayout(privacy)
 
+        self.list.itemSelectionChanged.connect(self._selection_changed)
         self.lblStatus = QLabel("")
         self.lblStatus.setObjectName("stepHint")
         lay.addWidget(self.lblStatus)
+
+    def _selection_changed(self):
+        selected = bool(self.list.selectedItems())
+        self.btnRename.setEnabled(selected)
+        self.btnRemove.setEnabled(selected)
 
     def refresh(self):
         """Refresh the widget display from owner.npz.
@@ -102,12 +112,15 @@ class FaceManager(QWidget):
             QMessageBox.critical(self, "Load error",
                                  f"Could not read enrollment data: {e}")
         self._data = data
+        self.emptyLabel.setVisible(data is None or len(data["people"]) == 0)
+        self.btnRename.setEnabled(False)
         if data is None:
             self.lblStatus.setText(
                 "No faces enrolled yet. Add faces to let the monitor "
                 "ignore them.")
             self.btnRemove.setEnabled(False)
-            self.btnRemoveAll.setEnabled(False)
+            self.btnRemoveAll.setEnabled(enroll.guard.OWNER_PATH.exists())
+            self.btnAdd.setEnabled(True)
             return
         embeddings = data["embeddings"]
         people = np.asarray(data["people"])
@@ -146,10 +159,10 @@ class FaceManager(QWidget):
         total_samples = int(len(embeddings))
         self.lblStatus.setText(
             f"{len(unique_ids)} face(s) enrolled — "
-            f"{total_samples} samples total — "
-            f"threshold {float(data['threshold']):.3f}"
+            f"{total_samples} validated samples"
         )
-        self.btnRemove.setEnabled(len(unique_ids) > 0)
+        self.btnAdd.setEnabled(len(unique_ids) < enroll.MAX_FACES)
+        self.btnRemove.setEnabled(False)
         self.btnRemoveAll.setEnabled(len(unique_ids) > 0)
 
     def add_face(self):
@@ -161,11 +174,34 @@ class FaceManager(QWidget):
                                  f"Could not read enrollment data: {e}")
             data = None
         dlg = enrollment_wizard.EnrollmentWizard(self, merge_with=data)
-        if dlg.exec():
-            # After enrollment, refresh from persistence
+        saved = dlg.exec()
+        self.refresh()
+        if saved:
+            self.lblStatus.setText("Face added successfully. Registered faces are ignored by alerts.")
+
+    def rename_selected(self):
+        items = self.list.selectedItems()
+        if not items:
+            self.lblStatus.setText("Select a face to rename.")
+            return
+        pid = items[0].data(Qt.ItemDataRole.UserRole)
+        name, accepted = QInputDialog.getText(self, "Rename face", "Display name:",
+                                             text=self._person_names.get(pid, ""))
+        if not accepted or not name.strip():
+            return
+        try:
+            data = enroll.load_owner()
+            if data is None or pid not in data['people']:
+                raise ValueError("Face is no longer enrolled.")
+            names = [name.strip()[:80] if int(p) == pid else
+                     self._person_names.get(int(p), f"Person {int(p)+1}")
+                     for p in data['people']]
+            enroll._write_owner(data['embeddings'], data['people'], names,
+                                threshold=data['threshold'])
             self.refresh()
-        else:
-            self.refresh()
+            self.lblStatus.setText("Face name updated.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Rename failed", str(exc))
 
     def remove_selected(self):
         """Remove the currently selected person from the enrollment database.
@@ -216,35 +252,18 @@ class FaceManager(QWidget):
             new_emb = embeddings[keep_mask]
             new_people = people[keep_mask].astype(np.int16)
 
-            # Remap remaining person ids to be contiguous 0..N-1
-            unique_ids = np.unique(new_people)
-            old_to_new = {int(old): new for new, old in enumerate(unique_ids)}
-            new_people = np.asarray([old_to_new[int(p)] for p in new_people],
-                                    dtype=np.int16)
-
-            # Remap names only when the stored labels are usable.
-            new_names = None
-            if names is not None and len(names) >= len(people):
-                old_to_name = {}
-                for i, p in enumerate(people):
-                    old_to_name.setdefault(int(p), str(names[i]))
-                kept_names = [old_to_name[int(p)] for p in unique_ids]
-                if kept_names:
-                    new_names = np.asarray(kept_names, dtype=np.str_)
-
-            # Thumbnails are optional; missing files must never abort removal.
-            for old_pid, new_pid in old_to_new.items():
-                old_thumb = config.FACES_DIR / f"person_{old_pid}.png"
-                new_thumb = config.FACES_DIR / f"person_{new_pid}.png"
-                if old_thumb.exists() and not new_thumb.exists():
-                    import shutil
-                    shutil.move(str(old_thumb), str(new_thumb))
+            # Stable ids avoid thumbnail collisions and preserve names per sample.
+            new_names = np.asarray(names)[keep_mask] if names is not None else None
+            enroll._write_owner(new_emb, new_people, names=new_names,
+                                threshold=data['threshold'])
             selected_thumb = config.FACES_DIR / f"person_{pid}.png"
-            if selected_thumb.exists():
+            try:
                 selected_thumb.unlink(missing_ok=True)
+            except OSError:
+                import logging
+                logging.warning("Face removed; optional thumbnail cleanup failed")
 
-            enroll._write_owner(new_emb, new_people, names=new_names)
-            security.audit("face_removed", remaining=len(unique_ids))
+            security.audit("face_removed", remaining=len(np.unique(new_people)))
         except Exception as exc:
             # Log the real traceback; show a friendly message to the user.
             import logging
@@ -260,6 +279,18 @@ class FaceManager(QWidget):
         """Remove every enrolled face after a confirmation."""
         data = enroll.load_owner()
         if data is None:
+            if not enroll.guard.OWNER_PATH.exists():
+                return
+            reply = QMessageBox.question(self, "Reset unreadable enrollment",
+                "Enrollment cannot be read. Permanently remove it? Recordings will be kept.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if reply == QMessageBox.StandardButton.Yes:
+                try:
+                    enroll._write_owner(np.zeros((0, 128), np.float32),
+                                        np.zeros((0,), np.int16), threshold=0.34)
+                    self.refresh()
+                except OSError as exc:
+                    QMessageBox.warning(self, "Reset failed", str(exc))
             return
         count = len(np.unique(np.asarray(data["people"])))
         reply = QMessageBox.question(
@@ -271,14 +302,16 @@ class FaceManager(QWidget):
         if reply != QMessageBox.StandardButton.Yes:
             return
         try:
-            # Delete thumbnails too; embeddings are cleared by saving an
-            # empty set.  Re-enroll later with the "Add New Face" button.
+            empty = np.zeros((0, data["embeddings"].shape[1]), dtype="float32")
+            enroll._write_owner(empty, np.zeros((0,), dtype=np.int16), names=None)
+            # Save the primary data first; optional thumbnails must never
+            # corrupt a successful enrollment deletion.
             for thumb in config.FACES_DIR.glob("person_*.png"):
-                thumb.unlink(missing_ok=True)
-            empty = np.zeros((0, data["embeddings"].shape[1]),
-                             dtype="float32")
-            enroll._write_owner(
-                empty, np.zeros((0,), dtype=np.int16), names=None)
+                try:
+                    thumb.unlink(missing_ok=True)
+                except OSError:
+                    import logging
+                    logging.warning("Optional thumbnail cleanup failed")
             security.audit("faces_removed_all", count=count)
         except Exception as e:
             import logging

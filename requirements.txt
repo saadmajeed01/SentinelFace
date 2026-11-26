@@ -1,10 +1,10 @@
 opencv-python==4.14.0.94
-mss>=9.0.1
-numpy>=1.26
-sounddevice>=0.4.6      # microphone audio capture
-imageio-ffmpeg>=0.5     # bundled ffmpeg -> mux A/V into MP4
-pywin32>=306            # Windows service support (service.py); Windows only
-PyQt6>=6.6              # GUI toolkit (gui/*.py, main.py); also needed by tests
+mss>=10.2,<11
+numpy>=2,<3
+sounddevice>=0.5,<0.6      # microphone audio capture
+imageio-ffmpeg>=0.5,<0.9     # bundled ffmpeg -> mux A/V into MP4
+pywin32>=306; sys_platform == "win32"  # Windows service support (service.py); Windows only
+PyQt6>=6.6,<7              # GUI toolkit (gui/*.py, main.py); also needed by tests
 
 # only needed to build the .exe:
 # pyinstaller>=6.0

@@ -22,6 +22,7 @@ import logging
 import os
 import subprocess
 import time
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -143,15 +144,33 @@ def read_payload(path) -> bytes:
     return open_payload(data)
 
 
-def write_payload(path, plaintext: bytes) -> None:
-    """Atomically write a DPAPI-sealed payload and harden its ACL."""
-    blob = seal(plaintext)
+def atomic_write(path, data: bytes) -> None:
+    """Replace a local file with a unique, flushed temporary file.
+
+    This helper does NOT encrypt. Biometric callers must use write_payload.
+    Unique siblings prevent simultaneous writers from sharing a .tmp file.
+    """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_bytes(blob)
-    os.replace(tmp, p)
-    harden(p)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=p.parent, prefix=f".{p.name}.",
+                                         suffix=".tmp", delete=False) as output:
+            temporary = Path(output.name)
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        harden(temporary)
+        os.replace(temporary, p)
+        harden(p)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def write_payload(path, plaintext: bytes) -> None:
+    """Atomically write a DPAPI-sealed payload and harden its ACL."""
+    atomic_write(path, seal(plaintext))
 
 
 def migrate_legacy(path) -> bool:

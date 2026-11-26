@@ -1,6 +1,5 @@
 """Theme helpers: follow Windows Light/Dark mode or use a manual override."""
 
-import os
 
 DARK = "dark"
 LIGHT = "light"

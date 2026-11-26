@@ -40,3 +40,11 @@ erase_one.log
 remove_one.log
 t_*.log
 installer/Output/
+
+# Local application data when HOME/LOCALAPPDATA points at the checkout
+/audit.log
+/state.json
+/settings.json
+/faces/
+/snapshots/
+*.download

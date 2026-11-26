@@ -1,72 +1,53 @@
-# SentinelFace v2.0 — GO / NO-GO (final)
+# Release readiness — current source revision
 
-**Decision:** ✅ **GO** (with the accepted, owned residual risks in
-`RESIDUAL_RISKS.md`). All automated dry-run gates are green.
+Updated 2026-11-26. **Not an unconditional production GO.** Earlier v2.0
+sign-off claims do not certify this refactor, Windows packaging, or physical
+camera accuracy. Automated validation is recorded in [AUDIT.md](AUDIT.md).
 
-## Evidence trail
+## Gates completed in this workspace
 
-| # | Gate | Evidence | Status |
-|---|---|---|---|
-| 0.1 | "Enable Now" really enables desktop camera access | `gui/permissions.py` writes + re-reads Consent Store, opens Settings on failure; `EnableNowTests` (4) | PASS |
-| 0.2 | One face per wizard run, accumulating 1–50 | `enroll.add_face()`, wizard count stepper removed; `SingleFaceEnrollmentTests` (5) | PASS |
-| 0.3 | Service visible/controllable, settable startup type | `service.install_service()`, `SERVICE_START_TYPES`, Inno optional task; `ServiceRegistrationTests` (4), manual steps in README | PASS |
-| 0.4 | Window close hides to tray, only Quit stops | `SentinelFaceApp.closeEvent`, `setQuitOnLastWindowClosed(False)`; `CloseToTrayTests` (3) | PASS |
-| 0.5 | Installer prerequisite detection + hash-verified auto-download | `installer/prereqs.py`, `.iss InitializeSetup`; `InstallerPrerequisiteTests` (5) | PASS |
-| 0.6 | Face-only crops + auto-angle enrollment; UX | `crop_face`, `synthesize_pose`, auto-advance; `FaceCropAndAutoAngleTests` (3) | PASS |
-| 0.7 | CI build no longer fails on missing models; sounddevice fixed | conditional spec, `fetch_models.py`, `--collect-submodules`; dry-runs with and without models both exit 0 | PASS |
-| 1 | Fail-closed on every error path | `REPORT_01`; 110 tests incl. mid-sample fault injection | PASS |
-| 2 | Biometric PII encrypted at rest + ACLs | `REPORT_02`; disk-not-plaintext, tamper-refusal tests | PASS |
-| 3 | Model SHA-256 pinning + supply chain | `REPORT_03`; 7 pinning tests, URL allowlist | PASS |
-| 4 | Service least privilege / tamper resistance | `REPORT_04`; SDDL SY+BA only, sealed PID | PASS |
-| 5 | Logging hygiene / consent / erasure | `REPORT_05`; audit sanitization tests | PASS |
-| 6 | SAST (bandit + semgrep): 0 HIGH/CRITICAL, 0 MEDIUM | `REPORT_03` (35 LOW triaged, 0 semgrep findings) | PASS |
-| 7 | SCA (pip-audit): 0 CVEs ≥ MEDIUM | 11 dependencies, 0 vulnerabilities | PASS |
-| 8 | Secret scan code + git history | detect-secrets baseline + `scan_history.py`: 0 candidates | PASS |
-| 9 | Performance budget (sample <1 s, no leak, 2:1 fps) | `PerformanceBudgetTests` (3) | PASS |
-| 10 | Full suite green, offline/dry-run | **110/110 tests, exit 0** | PASS |
-| 11 | Frozen exe launches; build reproducible | GUI + service PyInstaller exit 0; offscreen smoke test alive | PASS |
-| 12 | Reports + privacy docs + residual risks | `REPORT_01..06`, `PRIVACY.md`, `RESIDUAL_RISKS.md` | PASS |
+- Continuous shared monitoring engine with known-face exclusion and tested
+  unknown-face confirmation, tracking, cooldown and duplicate suppression.
+- Focused Add Face workflow; no duplicated enrollment navigation or
+  synthetic pose/landmark generation.
+- Encrypted-store compatibility, corruption refusal, stable deletion IDs,
+  name alignment, settings validation and resource-cleanup regression tests.
+- Offscreen Qt startup, navigation, responsive layouts and event-loop exit.
+- Local PyInstaller development build (Linux, without bundled face models).
+- Static undefined-name/import checks, Bandit medium/high checks and
+  dependency advisory checks, with environment limitations documented.
 
-## Conditions / owned acceptances
+## Required before a production release
 
-1. `CODE_SIGNING` — the binary remains **unsigned**; obtaining an
-   Authenticode certificate is out of scope for this environment. Remediation
-   plan: sign with Azure Trusted Signing or a purchased EV cert and publish
-   the SHA-256 in release notes (owner: release engineering, due: v2.1).
-2. `PHYSICAL_CAMERA_QA` — no camera on the QA host; enrollment/recording on
-   real hardware must be smoke-tested on one laptop before tagging release
-   (owner: QA, due: release day).
-3. `LIVENESS` — presented-face/spoof limits remain; document as a known
-   limitation, not a blocker (owner: product, due: v2.1 roadmap).
-4. `FIRST_RUN_DOWNLOAD` — if models are absent at runtime they are fetched
-   only from the allowlisted HTTPS host and SHA-256 verified; offline users
-   should install with bundled models (default installer path).
+1. **Windows target tests:** run the full suite on Python 3.11–3.13, including
+   real DPAPI encryption/decryption, ACL assertions and service registration.
+   The Linux test adapter does not certify Windows encryption or ACLs.
+2. **Verified model build:** fetch and verify both pinned OpenCV models;
+   produce the Windows GUI/service executables and installer. Test the
+   packaged app without a source checkout or developer Python environment.
+3. **Physical webcam QA:** capture actual forward/left/right samples, save,
+   restart, rename, delete, and re-enroll. Test bright/dim/backlit conditions,
+   multiple known/unknown people, partial occlusion, re-entry and crossings.
+   Measure false-accept/false-reject behavior before choosing thresholds.
+4. **Monitoring QA:** recognized-only feed creates zero events; a confirmed
+   unknown creates one event during continuous presence; a brief detection
+   creates none. Check cooldown grouping, stale timeout, snapshots, camera
+   unplug/reconnect, camera privacy denial, no microphone, no desktop, full
+   disk and application quit during recording/finalization.
+5. **Session/account QA:** do not run GUI and service on the same camera.
+   Validate the actual service account's profile, DPAPI and Session 0 limits.
+   Normal interactive use should prefer login startup.
+6. **Operational/security QA:** establish retention/disk-space policy, obtain
+   required recording consents, review dependencies, sign Windows artifacts
+   and publish artifact hashes. Do not imply liveness or anti-spoof security.
 
-## Stop conditions (would flip to NO-GO)
+## Block release if
 
-- Any fail-closed regression (a frame classified known on an error path)
-- Any HIGH/CRITICAL SAST finding, semgrep ERROR, or CVE ≥ MEDIUM
-- Any unbaselined secret in code/history
-- Build failure with or without `models/`; frozen exe crash on launch
-- Evidence that `owner.npz` can be written unencrypted
-
-## Final re-check after user-reported defects
-
-All five reported issues were reproduced (where reproducible) or verified
-against code, fixed, and covered by new tests:
-
-| Report | Fix | Evidence |
-|---|---|---|
-| Enable Now does nothing | Settings URI via `os.startfile`, polling, retry state; no registry writes | `EnableNowSettingsTests` (4) |
-| Face-count stepper | Removed in source; single-face append | `NoFaceCountStepperTests` (2), repo scan |
-| Erase/Remove error | Log handlers closed, real traceback logged, validation + friendly UI | `EraseAndRemoveTests` (4), reproduced `guard.log` failure |
-| Camera on / records owner | Explicit LED-off state, owner boxes never trigger | `DutyCycleAndOwnershipTests` (4) |
-| Overlapping enrollment UI | Scroll area + group boxes, no absolute geometry | `EnrollmentLayoutTests` (2) |
-
-- **126/126 tests**, bandit 0 HIGH/MEDIUM, semgrep 0, pip-audit 0 CVEs,
-  detect-secrets + history 0 — all green.
-- Installer rebuilt from fixed source, full install/launch/uninstall dry-run
-  green; release asset SHA-256
-  `48a6855d4d283d1742e0af5d4932f07e03955c86ab45242f523185069c427585`.
-- **Verdict unchanged: GO.** Users must install the current release asset —
-  older installs still show the old UI/bugs.
+- Any known face reproducibly generates unknown alerts under the approved
+  validation conditions, or an enrolled/unknown mixed frame is mishandled.
+- Model or enrollment failure is presented as healthy monitoring.
+- Camera/microphone remains open after completed stop/cancel/quit.
+- Enrollment is silently overwritten, data is written unencrypted, a
+  mismatched model is loaded, or media saving fails without visible feedback.
+- Windows packaging, service account behavior or consent requirements have
+  not been validated for the intended deployment.
