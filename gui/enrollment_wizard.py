@@ -12,8 +12,9 @@ import numpy as np
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QLineEdit, QProgressBar, QFrame, QMessageBox, QWidget, QCheckBox,
+    QScrollArea, QGroupBox, QSizePolicy,
 )
 
 import config
@@ -135,17 +136,21 @@ class EnrollmentWizard(QDialog):
     # ---------------------------------------------------------------- ui
     def _build_ui(self):
         self.root = QVBoxLayout(self)
-        self.root.setContentsMargins(24, 24, 24, 24)
-        self.root.setSpacing(16)
+        self.root.setContentsMargins(20, 20, 20, 16)
+        self.root.setSpacing(12)
 
-        self.stack = QVBoxLayout()
-        self.stack.setContentsMargins(0, 0, 0, 0)
-        self.stack.setSpacing(0)
-        self.root.addLayout(self.stack, 1)
-
+        # A single scroll area owns all step content. Every page uses
+        # layouts only (never absolute geometry), so widgets cannot overlap
+        # and remain reachable on small displays.
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._content = QWidget()
-        self.stack.addWidget(self._content)
         self._content.setLayout(QVBoxLayout())
+        self._content.layout().setContentsMargins(8, 8, 8, 8)
+        self._content.layout().setSpacing(14)
+        self.scroll.setWidget(self._content)
+        self.root.addWidget(self.scroll, 1)
 
         self.btnBar = QHBoxLayout()
         self.btnBar.setContentsMargins(0, 12, 0, 0)
@@ -228,82 +233,79 @@ class EnrollmentWizard(QDialog):
 
     # ---------------------------------------------------------------- step 1: one face
     def _show_person_step(self):
+        """Clean, single-face capture page built entirely from layouts."""
         self._clear_content()
         self._screen = "person"
         lay = self._content.layout()
 
         person = self.current_person + 1
-        title = QLabel(f"Person {person} of {self.people_count}")
+        title = QLabel("Enroll one face")
         title.setObjectName("dialogHeading")
         subtitle = QLabel(
-            f"Position {self._person_label(person)} in front of the camera, "
-            "then follow the on-screen pose instructions."
-        )
+            "Sit centered and well lit. The wizard captures each pose "
+            "checkpoint automatically and adds this ONE face to your "
+            "existing enrollment.")
         subtitle.setObjectName("dialogHint")
         subtitle.setWordWrap(True)
+        lay.addWidget(title)
+        lay.addWidget(subtitle)
 
-        nameRow = QHBoxLayout()
-        nameLabel = QLabel("Name (optional):")
+        nameBox = QGroupBox("Name (optional)")
+        nameGrid = QGridLayout(nameBox)
+        nameGrid.addWidget(QLabel("Display name:"), 0, 0)
         self.editName = QLineEdit()
         self.editName.setPlaceholderText(f"Person {person}")
-        nameRow.addWidget(nameLabel)
-        nameRow.addWidget(self.editName, 1)
+        nameGrid.addWidget(self.editName, 0, 1)
+        lay.addWidget(nameBox)
 
-        self.preview = QLabel()
+        camBox = QGroupBox("Camera preview")
+        camLay = QVBoxLayout(camBox)
+        self.preview = QLabel("Camera starting…")
         self.preview.setObjectName("cameraPreview")
-        self.preview.setFixedSize(640, 480)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setText("Camera starting…")
+        self.preview.setMinimumSize(200, 150)
+        self.preview.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                   QSizePolicy.Policy.Expanding)
         self.preview.setStyleSheet("color: #6b7280; font-size: 14px;")
-
         self.lblQuality = QLabel("No face detected")
         self.lblQuality.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lblQuality.setObjectName("stepHint")
-
         self.lblError = QLabel("")
         self.lblError.setObjectName("cameraError")
         self.lblError.setWordWrap(True)
-        self.lblError.setMinimumHeight(90)
+        self.lblError.setMinimumHeight(72)
         self.lblError.hide()
+        camLay.addWidget(self.preview, 1)
+        camLay.addWidget(self.lblQuality)
+        camLay.addWidget(self.lblError)
+        lay.addWidget(camBox, 1)
 
+        stepBox = QGroupBox("Guided capture")
+        stepLay = QVBoxLayout(stepBox)
         self.lblStepTitle = QLabel("Get ready")
         self.lblStepTitle.setObjectName("stepTitle")
-        self.lblStepHint = QLabel("Press Start when you're in position")
+        self.lblStepHint = QLabel("Press Start Camera when you're in position")
         self.lblStepHint.setObjectName("stepHint")
         self.lblStepHint.setWordWrap(True)
-
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.setTextVisible(True)
-
         btnRow = QHBoxLayout()
         self.btnStartCam = QPushButton("Start Camera")
         self.btnStartCam.setProperty("class", "primary")
         self.btnStartCam.clicked.connect(self._start_camera)
-        self.btnSkipPerson = QPushButton("Skip Person")
+        self.btnSkipPerson = QPushButton("Skip")
         self.btnSkipPerson.setProperty("class", "ghost")
         self.btnSkipPerson.clicked.connect(self._finish_person)
         btnRow.addWidget(self.btnStartCam)
         btnRow.addWidget(self.btnSkipPerson)
         btnRow.addStretch(1)
-
-        lay.addWidget(title)
-        lay.addSpacing(4)
-        lay.addWidget(subtitle)
-        lay.addSpacing(10)
-        lay.addLayout(nameRow)
-        lay.addSpacing(10)
-        lay.addWidget(self.preview, alignment=Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(self.lblQuality)
-        lay.addWidget(self.lblError)
-        lay.addSpacing(10)
-        lay.addWidget(self.lblStepTitle)
-        lay.addWidget(self.lblStepHint)
-        lay.addWidget(self.progress)
-        lay.addSpacing(10)
-        lay.addLayout(btnRow)
-        lay.addStretch(1)
+        stepLay.addWidget(self.lblStepTitle)
+        stepLay.addWidget(self.lblStepHint)
+        stepLay.addWidget(self.progress)
+        stepLay.addLayout(btnRow)
+        lay.addWidget(stepBox)
 
         self.btnBack.setEnabled(False)
         self.btnNext.setEnabled(False)

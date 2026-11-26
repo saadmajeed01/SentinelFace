@@ -62,9 +62,16 @@ Filename: "{sys}\sc.exe"; Parameters: "description SentinelFaceMonitor ""Sentine
 Filename: "{sys}\sc.exe"; Parameters: "sdset SentinelFaceMonitor D:(A;;CCDCLCSWRPDTLOCRSDRCWDWO;;;SY)(A;;CCDCLCSWRPDTLOCRSDRCWDWO;;;BA)"; Tasks: service; Flags: runhidden
 
 [Code]
-{ Blocking prerequisite checks. Safe download of the VC++ runtime is
-  performed by build.ps1 (SHA-256 verified); at install time a missing
-  runtime is reported with the official link. }
+{ Blocking prerequisite checks. Never show a custom MsgBox in /VERYSILENT
+  mode: Inno's own dialogs are suppressed but our code's are not, which
+  would hang unattended installs. Fail closed silently instead. }
+procedure BlockSetup(const Msg: string; var Allowed: Boolean);
+begin
+  Allowed := False;
+  if not WizardSilent then
+    MsgBox(Msg, mbError, MB_OK);
+end;
+
 function InitializeSetup(): Boolean;
 var
   V: TWindowsVersion;
@@ -74,29 +81,24 @@ begin
   GetWindowsVersionEx(V);
   if V.Major < 10 then
   begin
-    MsgBox('SentinelFace requires Windows 10 or 11 (x64). See https://www.microsoft.com/windows/windows-11', mbError, MB_OK);
-    Result := False;
+    BlockSetup('SentinelFace requires Windows 10 or 11 (x64). See https://www.microsoft.com/windows/windows-11', Result);
     Exit;
   end;
   if not IsAdmin then
   begin
-    MsgBox('Administrator rights are required to install SentinelFace to Program Files. See https://support.microsoft.com/windows/administrator-account', mbError, MB_OK);
-    Result := False;
+    BlockSetup('Administrator rights are required to install SentinelFace to Program Files. See https://support.microsoft.com/windows/administrator-account', Result);
     Exit;
   end;
   if not FileExists(ExpandConstant('{sys}\vcruntime140.dll')) then
   begin
-    MsgBox('Missing prerequisite: Visual C++ 2015-2022 redistributable. Download the official x64 package from https://aka.ms/vs/17/release/vc_redist.x64.exe and install it, then run this installer again.', mbError, MB_OK);
-    Result := False;
+    BlockSetup('Missing prerequisite: Visual C++ 2015-2022 redistributable. Download the official x64 package from https://aka.ms/vs/17/release/vc_redist.x64.exe and install it, then run this installer again.', Result);
     Exit;
   end;
-  if RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged', 'Value', CamValue) then
+  { Camera privacy is NOT an install blocker: the app guides the user to
+    Settings later (Windows forbids toggling it programmatically). }
+  if (not WizardSilent) and RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged', 'Value', CamValue) then
     if LowerCase(CamValue) = 'deny' then
-    begin
-      MsgBox('Camera access is OFF for desktop apps. Open Settings > Privacy & security > Camera (ms-settings:privacy-webcam) and turn ON "Let desktop apps access your camera", then run this installer again.', mbError, MB_OK);
-      Result := False;
-      Exit;
-    end;
+      MsgBox('Camera access for desktop apps is OFF. After installing, use Enable Now in SentinelFace to open Settings and turn it ON.', mbInformation, MB_OK);
 end;
 
 procedure CurUninstallStepChanged(CurStep: TUninstallStep);

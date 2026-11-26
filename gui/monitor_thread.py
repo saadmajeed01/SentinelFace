@@ -16,6 +16,7 @@ from pathlib import Path
 from PyQt6.QtCore import QThread, pyqtSignal
 
 import config
+import security
 try:
     from gui import guard  # when the gui package is importable (source runs)
 except ImportError:  # frozen (PyInstaller) onefile builds
@@ -173,6 +174,10 @@ class MonitorThread(QThread):
                 if cap is not None:
                     cap.release()
                     cap = None
+                    try:
+                        security.write_state("camera_off")
+                    except Exception:
+                        pass
         finally:
             rec.stop()
             if cap is not None:

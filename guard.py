@@ -914,6 +914,7 @@ def main(argv=None, stop_check=None):
 
             cap.release()
             cap = None
+            security.write_state("camera_off")   # LED dark between samples
     except KeyboardInterrupt:
         pass
     finally:

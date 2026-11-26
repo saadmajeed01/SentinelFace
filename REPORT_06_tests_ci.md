@@ -96,3 +96,21 @@ push/PR.
 - CI (`windows-latest`) runs tests, bandit, semgrep, pip-audit, detect-secrets
   + git-history scan, then pinned model fetch, GUI + service builds.
 - Scanner results and gates: see `REPORT_03`.
+
+## Addendum — final dry-run and release rebuild
+
+- **126/126 tests** pass (110 earlier + 16 new `tests/test_reported_defects.py`),
+  all mocked/offline.
+- Reproduced `Erase incomplete: guard.log` with a live root `FileHandler`;
+  after the fix the same scenario erases cleanly (`failed == []`).
+- Rebuilt and dry-ran the **published installer** from the fixed source:
+  silent install exit 0, all files/models/shortcuts/registry present, frozen
+  app launched offscreen and stayed alive, silent uninstall exit 0 with
+  **no** remaining files, registry keys or shortcuts.
+- Discovered and fixed an unattended-install hang: the Inno `InitializeSetup`
+  prerequisite MsgBox now uses `WizardSilent` (no custom dialogs in silent
+  mode); camera privacy is a warning, not a blocker.
+- New release asset SHA-256:
+  `48a6855d4d283d1742e0af5d4932f07e03955c86ab45242f523185069c427585`
+  (release notes updated). Screenshots from older builds do not reflect
+  these fixes — reinstall from the current release.

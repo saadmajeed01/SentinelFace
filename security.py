@@ -428,6 +428,31 @@ def read_state():
 
 
 # ------------------------------------------------------------------ erasure
+def _close_app_log_handlers(root: Path) -> None:
+    """Close FileHandlers that keep our own log files open.
+
+    On Windows an open log file cannot be unlinked; guard.py installs a
+    root FileHandler at import, which is why 'guard.log' was the one item
+    that always failed to erase.
+    """
+    root = Path(root).resolve()
+    loggers = [logging.getLogger()]
+    loggers += [logging.getLogger(name)
+                for name in list(logging.Logger.manager.loggerDict)]
+    for logger in loggers:
+        for handler in list(logger.handlers):
+            if not isinstance(handler, logging.FileHandler):
+                continue
+            try:
+                base = Path(handler.baseFilename).resolve()
+                if base == root or root in base.parents:
+                    handler.flush()
+                    handler.close()
+                    logger.removeHandler(handler)
+            except Exception:
+                logging.exception("could not close a log handler before erasure")
+
+
 def erase_user_data(app_dir=None, keep_models: bool = True) -> dict:
     """Delete every piece of personal data (privacy reset).
 
@@ -436,7 +461,8 @@ def erase_user_data(app_dir=None, keep_models: bool = True) -> dict:
     non-personal ONNX model files.
     """
     root = Path(app_dir or APP_DIR)
-    deleted, failed = [], []
+    deleted, failed, sanitized = [], [], []
+    _close_app_log_handlers(root)      # release guard.log / sentinel.log first
 
     def _drop(target: Path, label: str):
         try:
@@ -446,7 +472,22 @@ def erase_user_data(app_dir=None, keep_models: bool = True) -> dict:
             elif target.exists():
                 target.unlink()
             deleted.append(label)
-        except Exception:
+        except Exception as exc:
+            # Log the REAL failure (with traceback) instead of silently
+            # reporting an incomplete erase to the user.
+            logging.exception("erase failed for %s: %s", label, exc)
+            audit("erase_item_failed", item=label[:32],
+                  reason=type(exc).__name__)
+            # A file locked by another process can still be sanitised in
+            # place: empty it so no personal data remains on disk.
+            try:
+                if target.is_file() and target.exists():
+                    with open(target, "wb"):
+                        pass
+                    sanitized.append(label)
+                    return
+            except Exception:
+                pass
             failed.append(label)
 
     for name in DATA_DIRS:
@@ -463,5 +504,5 @@ def erase_user_data(app_dir=None, keep_models: bool = True) -> dict:
 
     root.mkdir(parents=True, exist_ok=True)
     audit("erase_user_data", deleted=len(deleted), failed=len(failed),
-          ok=not failed)
-    return {"deleted": deleted, "failed": failed}
+          sanitized=len(sanitized), ok=not failed)
+    return {"deleted": deleted, "failed": failed, "sanitized": sanitized}

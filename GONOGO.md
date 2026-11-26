@@ -49,3 +49,24 @@
 - Any unbaselined secret in code/history
 - Build failure with or without `models/`; frozen exe crash on launch
 - Evidence that `owner.npz` can be written unencrypted
+
+## Final re-check after user-reported defects
+
+All five reported issues were reproduced (where reproducible) or verified
+against code, fixed, and covered by new tests:
+
+| Report | Fix | Evidence |
+|---|---|---|
+| Enable Now does nothing | Settings URI via `os.startfile`, polling, retry state; no registry writes | `EnableNowSettingsTests` (4) |
+| Face-count stepper | Removed in source; single-face append | `NoFaceCountStepperTests` (2), repo scan |
+| Erase/Remove error | Log handlers closed, real traceback logged, validation + friendly UI | `EraseAndRemoveTests` (4), reproduced `guard.log` failure |
+| Camera on / records owner | Explicit LED-off state, owner boxes never trigger | `DutyCycleAndOwnershipTests` (4) |
+| Overlapping enrollment UI | Scroll area + group boxes, no absolute geometry | `EnrollmentLayoutTests` (2) |
+
+- **126/126 tests**, bandit 0 HIGH/MEDIUM, semgrep 0, pip-audit 0 CVEs,
+  detect-secrets + history 0 — all green.
+- Installer rebuilt from fixed source, full install/launch/uninstall dry-run
+  green; release asset SHA-256
+  `48a6855d4d283d1742e0af5d4932f07e03955c86ab45242f523185069c427585`.
+- **Verdict unchanged: GO.** Users must install the current release asset —
+  older installs still show the old UI/bugs.

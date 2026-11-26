@@ -119,8 +119,9 @@ class FaceManager(QWidget):
         if names is not None and len(names) > 0 and len(people) > 0:
             uniq = np.unique(people)
             for pid in uniq:
-                idx = int(np.where(people == pid)[0][0])
-                self._person_names[int(pid)] = str(names[idx])
+                matches = np.where(people == pid)[0]
+                if len(matches) and matches[0] < len(names):
+                    self._person_names[int(pid)] = str(names[matches[0]])
         else:
             for pid in np.unique(people):
                 self._person_names[int(pid)] = f"Person {int(pid)}"
@@ -180,6 +181,24 @@ class FaceManager(QWidget):
         pid = item.data(Qt.ItemDataRole.UserRole)  # person id of the selected row
         name = self._person_names.get(pid, f"Person {pid}")
 
+        # Validate the underlying data BEFORE asking for confirmation.
+        data = enroll.load_owner()
+        if data is None:
+            QMessageBox.warning(
+                self, "Remove face",
+                "Enrollment data is missing or could not be read. "
+                "Nothing was changed.")
+            self.refresh()
+            return
+        people = np.asarray(data["people"])
+        if pid not in np.unique(people):
+            QMessageBox.warning(
+                self, "Remove face",
+                "That face is no longer in the enrollment list. "
+                "Refresh and select a current face.")
+            self.refresh()
+            return
+
         reply = QMessageBox.question(
             self, "Remove face",
             f"Remove {name} from enrollment? This cannot be undone.",
@@ -188,56 +207,53 @@ class FaceManager(QWidget):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        data = enroll.load_owner()
-        if data is None:
-            return
-        embeddings = data["embeddings"]
-        people = np.asarray(data["people"])
-        names = data.get("names", None)
+        try:
+            embeddings = data["embeddings"]
+            names = data.get("names", None)
 
-        # Keep all people except the selected one
-        keep_mask = people != pid
-        new_emb = embeddings[keep_mask]
-        new_people = people[keep_mask].astype(np.int16)
+            # Keep all people except the selected one
+            keep_mask = people != pid
+            new_emb = embeddings[keep_mask]
+            new_people = people[keep_mask].astype(np.int16)
 
-        # Remap remaining person ids to be contiguous 0..N-1
-        unique_ids = np.unique(new_people)
-        old_to_new = {}
-        for new_idx, old_pid in enumerate(unique_ids):
-            old_to_new[int(old_pid)] = new_idx
-        new_people = np.asarray([old_to_new[int(p)] for p in new_people], dtype=np.int16)
+            # Remap remaining person ids to be contiguous 0..N-1
+            unique_ids = np.unique(new_people)
+            old_to_new = {int(old): new for new, old in enumerate(unique_ids)}
+            new_people = np.asarray([old_to_new[int(p)] for p in new_people],
+                                    dtype=np.int16)
 
-        # Remap names: keep names for remaining persons, using old ids to look up
-        new_names = None
-        if names is not None:
-            kept_names = []
-            # Build a reverse map: old pid -> first occurrence name
-            old_to_name = {}
-            for i, p in enumerate(people):
-                if int(p) not in old_to_name:
-                    old_to_name[int(p)] = str(names[i])
-            for old_pid in unique_ids:
-                if old_pid == pid:
-                    continue
-                kept_names.append(old_to_name[old_pid])
-            if kept_names:
-                new_names = np.asarray(kept_names, dtype=np.str_)
+            # Remap names only when the stored labels are usable.
+            new_names = None
+            if names is not None and len(names) >= len(people):
+                old_to_name = {}
+                for i, p in enumerate(people):
+                    old_to_name.setdefault(int(p), str(names[i]))
+                kept_names = [old_to_name[int(p)] for p in unique_ids]
+                if kept_names:
+                    new_names = np.asarray(kept_names, dtype=np.str_)
 
-        # Rename thumbnail files: remap remaining thumbnails to new ids
-        for old_pid, new_pid in old_to_new.items():
-            old_thumb = config.FACES_DIR / f"person_{old_pid}.png"
-            new_thumb = config.FACES_DIR / f"person_{new_pid}.png"
-            if old_thumb.exists() and not new_thumb.exists():
-                import shutil
-                shutil.move(str(old_thumb), str(new_thumb))
+            # Thumbnails are optional; missing files must never abort removal.
+            for old_pid, new_pid in old_to_new.items():
+                old_thumb = config.FACES_DIR / f"person_{old_pid}.png"
+                new_thumb = config.FACES_DIR / f"person_{new_pid}.png"
+                if old_thumb.exists() and not new_thumb.exists():
+                    import shutil
+                    shutil.move(str(old_thumb), str(new_thumb))
+            selected_thumb = config.FACES_DIR / f"person_{pid}.png"
+            if selected_thumb.exists():
+                selected_thumb.unlink(missing_ok=True)
 
-        # Remove the selected person's thumbnail
-        selected_thumb = config.FACES_DIR / f"person_{pid}.png"
-        if selected_thumb.exists():
-            selected_thumb.unlink()
-
-        enroll._write_owner(new_emb, new_people, names=new_names)
-        security.audit("face_removed")
+            enroll._write_owner(new_emb, new_people, names=new_names)
+            security.audit("face_removed", remaining=len(unique_ids))
+        except Exception as exc:
+            # Log the real traceback; show a friendly message to the user.
+            import logging
+            logging.exception("face removal failed")
+            QMessageBox.critical(
+                self, "Remove face failed",
+                f"Could not remove that face: {type(exc).__name__}. "
+                "Your enrollment data was not changed. Check guard.log "
+                "for details and try again.")
         self.refresh()
 
     def remove_all_faces(self):
@@ -265,7 +281,12 @@ class FaceManager(QWidget):
                 empty, np.zeros((0,), dtype=np.int16), names=None)
             security.audit("faces_removed_all", count=count)
         except Exception as e:
-            QMessageBox.critical(self, "Remove all failed", str(e))
+            import logging
+            logging.exception("remove all faces failed")
+            QMessageBox.critical(
+                self, "Remove all failed",
+                f"Could not remove the faces: {type(e).__name__}. "
+                "No changes were made. Check guard.log for details.")
         self.refresh()
 
     # ------------------------------------------------------- privacy reset
@@ -303,8 +324,15 @@ class FaceManager(QWidget):
         if result["failed"]:
             QMessageBox.warning(
                 self, "Erase incomplete",
-                "Some items could not be deleted: "
-                + ", ".join(result["failed"]))
+                "These items could not be deleted: "
+                + ", ".join(result["failed"])
+                + ". They may be open in another program; close it and "
+                  "try again. Details were written to the audit log.")
+        elif result.get("sanitized"):
+            QMessageBox.information(
+                self, "Data erased",
+                "Personal data was removed. Locked log files were emptied "
+                "and will be deleted on the next start.")
         else:
             QMessageBox.information(
                 self, "Data erased",

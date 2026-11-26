@@ -72,3 +72,26 @@ erasure of all personal data is available and audited.
   user can sit still; thumbnails are crops, never full frames.
 - Privacy notice/consent retained; two-party-consent jurisdictions are
   called out in `README.md`.
+
+## Addendum — final user-reported defects
+
+1. **Enable Now** no longer writes the privacy registry (Windows ignores
+   such writes). It calls `os.startfile("ms-settings:privacy-webcam")`,
+   returns a persistent "turn it on, then Retry" state
+   (`awaiting`/`settings` action), and `wait_for_camera_access()` polls the
+   state until the user flips the toggle. Mic uses
+   `ms-settings:privacy-microphone`. Tests assert the exact URI, no registry
+   writes, polling, and a successful mocked camera-open afterwards.
+2. **No face-count stepper anywhere**: removed from wizard; a repo-wide
+   scan finds only the unrelated timing spinboxes in Settings.
+3. **Erase/Remove errors fixed**: `security.erase_user_data()` now closes
+   its own `FileHandler`s before deleting (root cause of the reproduced
+   `Erase incomplete: guard.log`), logs the real exception with traceback
+   via `logging.exception`, audits the reason, and sanitises locked files
+   in place. `FaceManager.remove_selected()` validates the selection and
+   owner data, tolerates missing thumbnails, removes the last face safely,
+   and shows friendly messages instead of crashing.
+5. **Enrollment UI redesigned**: one `QScrollArea`, `QGroupBox`/`QGridLayout`
+   sections, no absolute geometry or fixed preview size; an offscreen smoke
+   test verifies all key widgets are visible, inside the window and
+   non-overlapping.

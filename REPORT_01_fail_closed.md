@@ -53,3 +53,20 @@ known; verified by unit tests (exit code 0, 70/70 passing).
   HTTPS from `media.githubusercontent.com` / `aka.ms`; an unapproved URL
   returns `False` and audits `model_url_refused`.
 - Final suite: **110/110 tests passing**, `QT_QPA_PLATFORM=offscreen`.
+
+## Addendum — reported monitoring defects (final)
+
+- Restored/verified the **duty cycle** end-to-end: camera opens for a
+  bounded 8-frame sample, then `cap.release()` and an explicit
+  `security.write_state("camera_off")` keep the LED dark between samples
+  (`guard.main` and `gui.monitor_thread`).
+- Recording decisions come exclusively from `guard.analyze()` triggers:
+  a positively matched **trained/owner** face is placed in `owners`, never
+  `triggers`, so it can never start or sustain a recording. Unknown faces
+  (`triggers`) start a session that stops `STALE_SECONDS` (~10 s) after the
+  last unknown face.
+- New tests: `test_trained_face_never_records`,
+  `test_unknown_face_records_and_stops_after_stale`,
+  `test_camera_closed_between_samples`, `test_stop_after_stale_seconds`,
+  plus `test_low_light_no_face_and_multiple_faces`.
+- Final suite: **126/126 tests passing**.

@@ -378,6 +378,16 @@ class SentinelFaceApp(QMainWindow):
             if self._monitor_thread and self._monitor_thread.isRunning():
                 self._stop_monitor()
             self._start_monitor()
+        elif action in ("awaiting", "settings"):
+            # Windows privacy toggles cannot be set by the app: the user must
+            # flip the setting, so wait for an explicit Retry instead of
+            # spinning/restarting the monitor now.
+            self._set_banner(
+                "Settings opened — turn ON 'Let desktop apps access your "
+                "camera', then press Fix Camera Access (Retry).")
+            self.statusLine.setText(
+                "Waiting for camera permission — monitoring resumes on Retry.")
+            self.btnFixCam.show()
 
     def _open_recordings(self):
         """Open the recordings folder in Windows Explorer."""

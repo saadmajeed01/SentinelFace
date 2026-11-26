@@ -59,52 +59,52 @@ def desktop_camera_state():
     return "unknown"
 
 
-# Registry state is only trustworthy when we can read it back as "allow".
-# Some Windows builds keep a machine-wide (HKLM) toggle that overrides the
-# per-user value; when that happens we cannot enable it without elevation,
-# so we open Settings and say so instead of claiming success.
-_DESKTOP_KEY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged"
-
-
-def _write_desktop_allow():
-    """Write the desktop-app camera consent value for the current user."""
-    import winreg
-    winreg.CreateKey(winreg.HKEY_CURRENT_USER, _DESKTOP_KEY)
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _DESKTOP_KEY, 0,
-                        winreg.KEY_SET_VALUE) as k:
-        winreg.SetValueEx(k, "Value", 0, winreg.REG_SZ, "Allow")
-    # The ConsentStore caches app capabilities; a fresh read is the only
-    # reliable proof that the toggle actually took effect.
-    return desktop_camera_state()
-
-
 def enable_desktop_camera():
-    """Reliably turn on 'Let desktop apps access your camera'.
+    """Open the Windows camera-privacy Settings page.
 
-    Writes the Consent Store value, then re-reads it. Returns
-    ``(True, message)`` only when verification succeeds; otherwise opens
-    Settings at the exact page and returns ``(False, message)`` so callers
-    never report a false success.
+    Windows does NOT allow applications to flip the camera privacy toggle
+    themselves (registry writes are ignored/reverted). The only reliable
+    mechanism is to open ``ms-settings:privacy-webcam`` and let the user
+    decide. Returns ``(False, message)`` with an explicit *Retry* prompt —
+    it never claims access was granted.
     """
-    try:
-        state = _write_desktop_allow()
-    except Exception as exc:
-        state = f"error: {exc}"
-    if state == "allowed":
-        return True, "Windows now allows desktop apps to use the camera."
-    # HKCU write was not enough (machine-wide policy / older build).
+    if desktop_camera_state() == "allowed":
+        return True, "Camera access is already enabled — press Retry."
     opened = open_camera_settings()
-    hint = ("Windows did not accept the automatic change. Open Settings → "
-            "Privacy & security → Camera and turn ON 'Let desktop apps "
-            "access your camera' (near the bottom), then press Retry.")
-    if not opened:
-        hint += " Settings could not be opened automatically."
-    return False, hint
+    if opened:
+        return False, ("Settings opened. Turn ON 'Let desktop apps access "
+                       "your camera' (near the bottom of the Camera page), "
+                       "then press Retry.")
+    return False, ("Could not open Settings automatically. Open "
+                   "ms-settings:privacy-webcam, turn ON 'Let desktop apps "
+                   "access your camera', then press Retry.")
 
 
 def enable_camera_access():
-    """Public alias used by the dashboard and camera dialog."""
+    """Public alias used by the dashboard and camera dialog (Settings only)."""
     return enable_desktop_camera()
+
+
+def wait_for_camera_access(timeout=30.0, interval=0.5, probe=None):
+    """Poll the privacy state until the user enables it (or timeout).
+
+    ``probe`` is an optional callable (e.g. a mocked camera-open) that must
+    also succeed before this returns True. Used by tests/dialogs to verify
+    that, once the user toggles the setting, the monitor can open the camera.
+    """
+    import time
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while time.monotonic() < deadline:
+        if desktop_camera_state() == "allowed":
+            if probe is None:
+                return True
+            try:
+                probe()
+                return True
+            except Exception:
+                pass
+        time.sleep(max(0.01, float(interval)))
+    return False
 
 
 def _open(uri):
@@ -135,13 +135,13 @@ def camera_permission_hint():
                 "Windows Settings. The other camera toggles being On is not "
                 "enough. Scroll down in Settings → Privacy & security → "
                 "Camera and turn that specific toggle ON, then try again. "
-                "You can also press 'Enable Now' to turn it on automatically.")
+                "Press 'Enable Now' to open Settings, then press Retry.")
     if state == "unknown":
         return ("Check Settings → Privacy & security → Camera: scroll all "
                 "the way down and turn ON 'Let desktop apps access your "
                 "camera'. Camera access and 'Let apps access your camera' "
-                "being On is not sufficient. Close other apps using the "
-                "camera, then try again.")
+                "being On is not sufficient. Press 'Enable Now' to open "
+                "Settings, turn that toggle ON, then press Retry.")
     return ("Windows allows desktop apps to use the camera. If no camera is "
             "found, connect a webcam, enable it in Device Manager, or close "
             "other apps that may be using it, then try again.")

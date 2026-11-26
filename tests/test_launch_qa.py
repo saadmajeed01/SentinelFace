@@ -31,53 +31,42 @@ import security
 class EnableNowTests(unittest.TestCase):
     """'Enable Now' must actually turn on desktop camera access and verify."""
 
-    def test_enable_desktop_camera_writes_allow_and_verifies(self):
+    def test_enable_desktop_camera_opens_settings_not_registry(self):
+        """Windows blocks programmatic toggles: Settings must be opened."""
         from gui import permissions
-        state = {"value": "deny"}
-        fake_key = mock.MagicMock()
-
-        def read(*a, **k):
-            return state["value"]
-
-        def setval(*a, **k):
-            state["value"] = "allow"
-
-        with mock.patch.object(permissions, "_read", side_effect=read), \
-             mock.patch("winreg.CreateKey"), \
-             mock.patch("winreg.OpenKey", return_value=fake_key), \
-             mock.patch("winreg.SetValueEx", side_effect=setval):
+        with mock.patch.object(permissions, "desktop_camera_state",
+                               return_value="denied"), \
+             mock.patch("os.startfile") as startfile, \
+             mock.patch("winreg.SetValueEx") as setval:
             ok, msg = permissions.enable_desktop_camera()
-        self.assertTrue(ok, msg)
-        self.assertEqual(state["value"], "allow")
+        self.assertFalse(ok)                 # never claim success
+        self.assertIn("retry", msg.lower())
+        startfile.assert_called_once_with("ms-settings:privacy-webcam")
+        setval.assert_not_called()
 
     def test_enable_desktop_camera_failure_opens_settings(self):
         from gui import permissions
-        fake_key = mock.MagicMock()
-        with mock.patch.object(permissions, "_read", return_value="deny"), \
-             mock.patch("winreg.CreateKey"), \
-             mock.patch("winreg.OpenKey", return_value=fake_key), \
-             mock.patch("winreg.SetValueEx"), \
+        with mock.patch.object(permissions, "desktop_camera_state",
+                               return_value="denied"), \
+             mock.patch("os.startfile", side_effect=OSError("blocked")), \
              mock.patch.object(permissions, "open_camera_settings",
-                               return_value=True) as opened:
+                               return_value=False) as opened:
             ok, msg = permissions.enable_desktop_camera()
         self.assertFalse(ok)
-        self.assertTrue(opened.called, "must open Settings when state unverified")
+        self.assertTrue(opened.called)
         self.assertIn("settings", msg.lower())
 
     def test_enable_now_then_camera_opens_in_mock(self):
-        """Simulated disabled state -> Enable Now -> camera open succeeds."""
+        """Settings opened -> user flips toggle -> poll -> camera opens."""
         from gui import permissions
-        state = {"value": "deny"}
-        fake_key = mock.MagicMock()
-        with mock.patch.object(permissions, "_read",
-                               side_effect=lambda *a, **k: state["value"]), \
-             mock.patch("winreg.CreateKey"), \
-             mock.patch("winreg.OpenKey", return_value=fake_key), \
-             mock.patch("winreg.SetValueEx",
-                        side_effect=lambda *a, **k: state.update(value="allow")):
+        states = iter(["denied", "denied", "allowed"])
+        with mock.patch.object(permissions, "desktop_camera_state",
+                               side_effect=lambda: next(states)), \
+             mock.patch("os.startfile"):
             ok, _ = permissions.enable_desktop_camera()
-            self.assertTrue(ok)
-            self.assertEqual(permissions.desktop_camera_state(), "allowed")
+            self.assertFalse(ok)
+            self.assertTrue(permissions.wait_for_camera_access(
+                timeout=1, interval=0.01))
         cap = mock.MagicMock()
         cap.isOpened.return_value = True
         cap.read.return_value = (True, np.zeros((10, 10, 3), np.uint8))
@@ -293,6 +282,7 @@ class InstallerPrerequisiteTests(unittest.TestCase):
         self.assertIn("InitializeSetup", src)
         self.assertIn("IsAdmin", src)
         self.assertIn("MsgBox", src)
+        self.assertIn("WizardSilent", src, "silent installs must never hang")
 
 
 # -------------------------------------- 0.6 face crop + auto-angle enrollment

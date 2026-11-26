@@ -30,4 +30,13 @@ final_tests.log
 build_gui.log
 build_svc.log
 build_no_models.log
+b_gui.log
+b_svc.log
+b_iscc.log
+defects_all.log
+full.log
+one.log
+erase_one.log
+remove_one.log
+t_*.log
 installer/Output/
